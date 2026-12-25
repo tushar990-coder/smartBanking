@@ -7,6 +7,7 @@ import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { 
   CreditCard, 
   User, 
@@ -102,6 +103,7 @@ export default function PigmyAccountOpening() {
   const [selectedScheme, setSelectedScheme] = useState<any>(null);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [createdAccountResult, setCreatedAccountResult] = useState<any>(null);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<'Cash' | 'Bank'>('Cash');
@@ -516,8 +518,15 @@ export default function PigmyAccountOpening() {
       const res = await api.put(`/api/PigmyAccounts/${accId}`, payload);
 
       if (res.data) {
-        setModalMessage({ type: 'success', text: res.data.message || 'पिग्मी खाते माहिती यशस्वीरीत्या अपडेट झाली!' });
-        toast.success(res.data.message || 'खाते माहिती अपडेट झाली.');
+        setModalMessage(null);
+        setSaveSuccessModal({
+          title: 'पिग्मी खाते माहिती अपडेट झाली!',
+          subtitle: res.data.message || 'पिग्मी खाते माहिती यशस्वीरीत्या अपडेट झाली!',
+          details: [
+            ...(selectedAccountModal?.accountNo ? [{ label: 'खाते क्र.', value: String(selectedAccountModal.accountNo), mono: true }] : []),
+            ...(modalEditForm.legacyAccountNumber?.trim() ? [{ label: 'जुना खाते क्र.', value: modalEditForm.legacyAccountNumber.trim(), mono: true }] : []),
+          ],
+        });
         setIsEditModalMode(false);
         const updatedAccObj = {
           legacyAccountNumber: modalEditForm.legacyAccountNumber ? modalEditForm.legacyAccountNumber.trim() : null,
@@ -1549,6 +1558,11 @@ export default function PigmyAccountOpening() {
         </div>
       )}
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

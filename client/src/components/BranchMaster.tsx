@@ -3,6 +3,8 @@ import {
   Building2, RefreshCw, CheckCircle2, XCircle, Search, Edit2, 
   Trash2, Plus, RotateCcw, CheckSquare, Layers, Building, Phone, Mail, MapPin, Scale, ArrowRightLeft
 } from 'lucide-react';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import api from '../utils/api';
 
 interface Branch {
   branchID: number;
@@ -61,7 +63,7 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
     isActive: true
   });
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [loading, setLoading] = useState(false);
 
   const API_URL = '/api/Branches';
@@ -74,11 +76,8 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
   const fetchBranches = async () => {
     setLoading(true);
     try {
-      const response = await fetch(API_URL);
-      if (response.ok) {
-        const data = await response.json();
-        setBranches(Array.isArray(data) ? data : []);
-      }
+      const response = await api.get(API_URL);
+      setBranches(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error("Error fetching branches", error);
     } finally {
@@ -88,30 +87,28 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
 
   const fetchLedgers = async () => {
     try {
-      const response = await fetch('/api/Ledgers');
-      if (response.ok) {
-        const data: LedgerOption[] = await response.json();
-        
-        // Filter Cash Ledgers (Group 31 or Cash in hand / रोख)
-        const cashFiltered = data.filter(l => 
-          (l.accountType && l.accountType.toLowerCase().includes('cash')) ||
-          l.ledgerName.includes('रोख') ||
-          l.ledgerName.includes('हात') ||
-          l.ledgerName.toLowerCase().includes('cash') ||
-          (l.accountGroup && (l.accountGroup.groupName.includes('रोख') || l.accountGroup.groupName.toLowerCase().includes('cash')))
-        );
-        setCashLedgers(cashFiltered.length > 0 ? cashFiltered : data);
+      const response = await api.get('/api/Ledgers');
+      const data: LedgerOption[] = Array.isArray(response.data) ? response.data : [];
+      
+      // Filter Cash Ledgers (Group 31 or Cash in hand / रोख)
+      const cashFiltered = data.filter(l => 
+        (l.accountType && l.accountType.toLowerCase().includes('cash')) ||
+        l.ledgerName.includes('रोख') ||
+        l.ledgerName.includes('हात') ||
+        l.ledgerName.toLowerCase().includes('cash') ||
+        (l.accountGroup && (l.accountGroup.groupName.includes('रोख') || l.accountGroup.groupName.toLowerCase().includes('cash')))
+      );
+      setCashLedgers(cashFiltered.length > 0 ? cashFiltered : data);
 
-        // Filter IBT Ledgers (Group 57 or IBT / आंतर-शाखा)
-        const ibtFiltered = data.filter(l =>
-          (l.accountType && l.accountType.toLowerCase().includes('ibt')) ||
-          l.ledgerName.includes('IBT') ||
-          l.ledgerName.includes('आंतर') ||
-          l.ledgerName.includes('देवाणघेवाण') ||
-          (l.accountGroup && (l.accountGroup.groupName.includes('IBT') || l.accountGroup.groupName.includes('आंतर')))
-        );
-        setIbtLedgers(ibtFiltered.length > 0 ? ibtFiltered : data);
-      }
+      // Filter IBT Ledgers (Group 57 or IBT / आंतर-शाखा)
+      const ibtFiltered = data.filter(l =>
+        (l.accountType && l.accountType.toLowerCase().includes('ibt')) ||
+        l.ledgerName.includes('IBT') ||
+        l.ledgerName.includes('आंतर') ||
+        l.ledgerName.includes('देवाणघेवाण') ||
+        (l.accountGroup && (l.accountGroup.groupName.includes('IBT') || l.accountGroup.groupName.includes('आंतर')))
+      );
+      setIbtLedgers(ibtFiltered.length > 0 ? ibtFiltered : data);
     } catch (error) {
       console.error("Error fetching ledgers", error);
     }
@@ -143,7 +140,6 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
       isActive: branch.isActive
     });
     setErrorMsg('');
-    setSuccessMsg('');
 
     if (formContainerRef.current) {
       formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -174,53 +170,36 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
       isActive: true
     });
     setErrorMsg('');
-    setSuccessMsg('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    setSuccessMsg('');
 
     try {
       const url = editingId ? `${API_URL}/${editingId}` : API_URL;
-      const method = editingId ? 'PUT' : 'POST';
-      
       const payload = editingId ? { branchID: editingId, ...formData } : formData;
 
-      const response = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        setSuccessMsg(editingId ? "शाखा यशस्वीरित्या अपडेट केली!" : "शाखा यशस्वीरित्या जोडली!");
-        fetchBranches();
-        handleCancel();
-        setTimeout(() => setSuccessMsg(''), 4000);
+      if (editingId) {
+        await api.put(url, payload);
       } else {
-        let errText = "शाखा सेव्ह करताना काहीतरी चूक झाली.";
-        try {
-          const text = await response.text();
-          if (text) {
-            try {
-              const json = JSON.parse(text);
-              errText = json.message || json.title || (typeof json === 'string' ? json : text);
-            } catch {
-              errText = text;
-            }
-          }
-        } catch (e) {
-          console.error("Error reading error text", e);
-        }
-        setErrorMsg(errText);
+        await api.post(url, payload);
       }
-    } catch (error) {
+
+      const wasEdit = Boolean(editingId);
+      setSaveSuccessModal({
+        title: wasEdit ? 'शाखा अपडेट केली!' : 'नवीन शाखा जोडली!',
+        subtitle: wasEdit ? 'शाखा यशस्वीरित्या अपडेट केली!' : 'शाखा यशस्वीरित्या जोडली!',
+      });
+      fetchBranches();
+      handleCancel();
+    } catch (error: any) {
       console.error("Error saving branch", error);
-      setErrorMsg("शाखा सेव्ह करताना नेटवर्क एरर आला.");
+      const data = error?.response?.data;
+      const errText = typeof data === 'string'
+        ? data
+        : (data?.message || data?.title || "शाखा सेव्ह करताना काहीतरी चूक झाली.");
+      setErrorMsg(errText);
     }
   };
 
@@ -229,24 +208,21 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
       return;
     }
     setErrorMsg('');
-    setSuccessMsg('');
 
     try {
-      const response = await fetch(`${API_URL}/${id}`, {
-        method: 'DELETE'
+      await api.delete(`${API_URL}/${id}`);
+      setSaveSuccessModal({
+        title: 'शाखा डिलीट केली!',
+        subtitle: 'शाखा यशस्वीरित्या डिलीट केली!',
       });
-
-      if (response.ok) {
-        setSuccessMsg("शाखा यशस्वीरित्या डिलीट केली!");
-        fetchBranches();
-        setTimeout(() => setSuccessMsg(''), 4000);
-      } else {
-        const text = await response.text();
-        setErrorMsg(text || "शाखा डिलीट करता आली नाही. ही शाखा वापरली जात असावी.");
-      }
-    } catch (error) {
+      fetchBranches();
+    } catch (error: any) {
       console.error("Error deleting branch", error);
-      setErrorMsg("शाखा डिलीट करताना एरर आला.");
+      const data = error?.response?.data;
+      const errText = typeof data === 'string'
+        ? data
+        : (data?.message || "शाखा डिलीट करता आली नाही. ही शाखा वापरली जात असावी.");
+      setErrorMsg(errText);
     }
   };
 
@@ -383,16 +359,6 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
       </div>
 
       {/* Messages */}
-      {successMsg && (
-        <div className="mb-3 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-sm text-xs font-bold flex justify-between items-center shadow-2xs animate-in fade-in">
-          <div className="flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>{successMsg}</span>
-          </div>
-          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 font-bold cursor-pointer">✕</button>
-        </div>
-      )}
-
       {errorMsg && (
         <div className="mb-3 p-2 bg-red-50 text-red-800 border border-red-300 rounded-sm text-xs font-bold flex justify-between items-center shadow-2xs animate-in fade-in">
           <div className="flex items-center gap-1.5">
@@ -733,6 +699,11 @@ export default function BranchMaster({ onNavigateToOpeningBalance }: BranchMaste
           </table>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

@@ -619,6 +619,19 @@ namespace Bhisi.Api.Controllers
                 return BadRequest($"निवडलेली आवर्ती ठेव योजना फक्त विशिष्ट शाखेसाठी (शाखा क्र. {scheme.BranchID.Value}) मर्यादित आहे. चालू शाखेतून ({account.BranchID}) या योजनेखाली खाते उघडता येत नाही.");
             }
 
+            if (!account.IsLegacyAccount)
+            {
+                string? dateGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    account.BranchID > 0 ? account.BranchID : 1,
+                    account.OpeningDate,
+                    "नवीन आरडी खाते उघडणे");
+                if (dateGuardErr != null)
+                {
+                    return BadRequest(dateGuardErr);
+                }
+            }
+
             using (var transaction = await _context.Database.BeginTransactionAsync())
             {
                 try
@@ -1239,6 +1252,11 @@ namespace Bhisi.Api.Controllers
                     validationErrors.Add($"ओळ {rowNum}: खातेदार सापडला नाही (CIF/ID: '{row.CustomerCif ?? row.CustomerID?.ToString() ?? "-"}').");
                     continue;
                 }
+                if (!isHo && cust.BranchID > 0 && cust.BranchID != callerBranchId)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: खातेदार '{cust.CIFNo}' दुसऱ्या शाखेचा असल्यामुळे आयात करता येत नाही.");
+                    continue;
+                }
                 if (!string.Equals(cust.Status, "Active", StringComparison.OrdinalIgnoreCase))
                 {
                     validationErrors.Add($"ओळ {rowNum}: खातेदार '{cust.CIFNo}' चे स्टेटस '{cust.Status}' असल्याने RD खाते आयात करता येत नाही.");
@@ -1562,6 +1580,27 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            if (!account.IsLegacyAccount)
+            {
+                string? dateGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    account.BranchID > 0 ? account.BranchID : 1,
+                    updated.OpeningDate,
+                    "आरडी खाते अद्ययावत करणे");
+                if (dateGuardErr == null && account.OpeningDate.Date != updated.OpeningDate.Date)
+                {
+                    dateGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                        _context,
+                        account.BranchID > 0 ? account.BranchID : 1,
+                        account.OpeningDate,
+                        "आरडी खाते अद्ययावत करणे");
+                }
+                if (dateGuardErr != null)
+                {
+                    return BadRequest(new { message = dateGuardErr });
+                }
+            }
+
             bool hasPostMigrationTxns = await _context.RdTransactions
                 .AsNoTracking()
                 .AnyAsync(t => t.RdAccountID == account.RdAccountID &&
@@ -1713,6 +1752,18 @@ namespace Bhisi.Api.Controllers
                 if (lockError != null)
                 {
                     return Conflict(new { message = lockError });
+                }
+            }
+            else
+            {
+                string? dateGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    account.BranchID > 0 ? account.BranchID : 1,
+                    account.OpeningDate,
+                    "आरडी खाते डिलीट करणे");
+                if (dateGuardErr != null)
+                {
+                    return BadRequest(new { message = dateGuardErr });
                 }
             }
 
@@ -1997,6 +2048,19 @@ namespace Bhisi.Api.Controllers
             if (closedFy != null)
             {
                 return BadRequest($"निवडलेली तारीख बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) मोडत असल्याने या तारखेवर हप्ता भरता येत नाही.");
+            }
+
+            int operatingBranchIdForGuard = branchId.HasValue && branchId.Value > 0
+                ? branchId.Value
+                : (User.GetOperatingBranchId() > 0 ? User.GetOperatingBranchId() : account.BranchID);
+            string? rdCollGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                _context,
+                new[] { operatingBranchIdForGuard, account.BranchID },
+                effDate,
+                "आरडी हप्ता संकलन");
+            if (rdCollGuardErr != null)
+            {
+                return BadRequest(rdCollGuardErr);
             }
 
             using (var transaction = await _context.Database.BeginTransactionAsync())
@@ -2698,6 +2762,16 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime accrualDate,
             [FromQuery] int? rdSchemeId = null)
         {
+            string? accrualGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                branchId > 0 ? branchId : 1,
+                accrualDate,
+                "आरडी व्याज तरतूद");
+            if (accrualGuardErr != null)
+            {
+                return BadRequest(new { message = accrualGuardErr });
+            }
+
             var previewRows = await ComputeRdAccrualPreviewRowsAsync(branchId, accrualDate, rdSchemeId);
             if (!previewRows.Any())
             {

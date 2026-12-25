@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
@@ -12,6 +13,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class LockerRentController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -47,9 +50,10 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(a => a.AllotmentDate <= cutoff);
             }
 
-            if (branchId.HasValue && branchId.Value > 0)
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(a => a.BranchID == branchId.Value);
+                query = query.Where(a => a.BranchID == effBranch.Value);
             }
 
             var today = sessionDate ?? DateTime.Today;
@@ -164,6 +168,17 @@ namespace Bhisi.Api.Controllers
             if (allotment == null)
             {
                 return BadRequest(new { message = "लॉकर खाते सापडले नाही." });
+            }
+            if (!User.CanAccessBranch(allotment.BranchID)) return Forbid();
+
+            string? rentGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                allotment.BranchID,
+                dto.PaymentDate,
+                "लॉकर भाडे संकलन");
+            if (rentGuardErr != null)
+            {
+                return BadRequest(new { message = rentGuardErr });
             }
 
             int debitLedgerId;
@@ -414,9 +429,10 @@ namespace Bhisi.Api.Controllers
                             a.ExpiryDate <= DateTime.Today)
                 .ToListAsync();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                eligibleAllotments = eligibleAllotments.Where(a => a.BranchID == branchId.Value).ToList();
+                eligibleAllotments = eligibleAllotments.Where(a => a.BranchID == effBranch.Value).ToList();
             }
 
             int successCount = 0;
@@ -519,6 +535,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "व्हाउचर सापडले नाही." });
             }
+            if (!User.CanAccessBranch(voucher.BranchID)) return Forbid();
 
             var rentPosting = await _context.LockerRentPostings
                 .AsNoTracking()

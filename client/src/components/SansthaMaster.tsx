@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
 import { invalidateApiCache } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface AuthorizedCapitalHistoryItem {
   historyID: number;
@@ -69,6 +70,7 @@ export default function SansthaMaster() {
   });
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [loading, setLoading] = useState(false);
 
   // अधिकृत भागभांडवल व उपविधी नोंदवही (Authorised Share Capital & Bye-Law History)
@@ -352,7 +354,10 @@ export default function SansthaMaster() {
             })
           );
         } catch {}
-        alert("संस्थेची माहिती यशस्वीरित्या सेव्ह झाली! (Sanstha Details Saved Successfully!)");
+        setSaveSuccessModal({
+          title: 'संस्थेची माहिती सेव्ह झाली!',
+          subtitle: 'संस्थेची माहिती यशस्वीरित्या सेव्ह झाली!',
+        });
         fetchSansthaDetails();
         setTimeout(() => setSaveSuccess(false), 3000);
       }
@@ -1035,6 +1040,11 @@ export default function SansthaMaster() {
           </table>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

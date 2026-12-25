@@ -3,6 +3,7 @@ import axios from 'axios';
 import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import CbsDateInput from './common/CbsDateInput';
 import { useBusinessDate } from '../context/AuthContext';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Member extends MemberOption {}
 
@@ -38,7 +39,7 @@ export default function CommitteeMaster() {
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [sansthaName, setSansthaName] = useState('प्राथमिक शिक्षक सहकारी पतसंस्था मर्यादित');
@@ -110,7 +111,6 @@ export default function CommitteeMaster() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.memberID) {
       setError('कृपया सभासद निवडा.');
@@ -126,10 +126,16 @@ export default function CommitteeMaster() {
 
       if (editId) {
         await axios.put(`${API_URL}/${editId}`, { committeeMemberID: editId, ...payload });
-        setSuccess('संचालक माहिती यशस्वीरीत्या अपडेट झाली!');
+        setSaveSuccessModal({
+          title: 'संचालक माहिती अपडेट झाली!',
+          subtitle: 'संचालक माहिती यशस्वीरीत्या अपडेट झाली!',
+        });
       } else {
         await axios.post(API_URL, payload);
-        setSuccess('नवीन संचालक यशस्वीरीत्या जतन झाला!');
+        setSaveSuccessModal({
+          title: 'नवीन संचालक जतन झाला!',
+          subtitle: 'नवीन संचालक यशस्वीरीत्या जतन झाला!',
+        });
       }
       
       resetForm();
@@ -172,7 +178,10 @@ export default function CommitteeMaster() {
     if (!window.confirm('ही संचालक माहिती खात्रीने काढायची आहे का?')) return;
     try {
       await axios.delete(`${API_URL}/${id}`);
-      setSuccess('संचालक माहिती काढली!');
+      setSaveSuccessModal({
+        title: 'संचालक माहिती काढली!',
+        subtitle: 'संचालक माहिती यशस्वीरीत्या काढली!',
+      });
       fetchCommittee();
     } catch (err: any) {
       setError(err.response?.data || 'माहिती काढताना त्रुटी आली.');
@@ -274,11 +283,6 @@ export default function CommitteeMaster() {
           {error && (
             <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-1.5 rounded-sm text-xs mb-2">
               {error}
-            </div>
-          )}
-          {success && (
-            <div className="bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-sm text-xs mb-2">
-              {success}
             </div>
           )}
 
@@ -703,6 +707,11 @@ export default function CommitteeMaster() {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

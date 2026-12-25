@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
@@ -10,6 +11,7 @@ namespace Bhisi.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
+    [EnforceBranchScope]
     public class AgentDayBookController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -426,8 +428,12 @@ namespace Bhisi.Api.Controllers
                 return StatusCode(403, "आपण फक्त स्वतःचे डे-बुक पाहू शकता.");
             }
 
-            var agentExists = await _context.PigmyAgents.AnyAsync(a => a.PigmyAgentID == agentId);
-            if (!agentExists) return NotFound("Agent not found.");
+            var targetAgent = await _context.PigmyAgents.AsNoTracking().FirstOrDefaultAsync(a => a.PigmyAgentID == agentId);
+            if (targetAgent == null) return NotFound("Agent not found.");
+            if (!IsAgentOnlyCaller(out _) && !User.IsHeadOfficeAdmin() && targetAgent.BranchID.HasValue && !User.CanAccessBranch(targetAgent.BranchID.Value))
+            {
+                return Forbid();
+            }
 
             var effectiveDepositDate = (depositDate ?? date ?? DateTime.Today).Date;
             var effectiveFromDate = (fromDate ?? date ?? DateTime.Today).Date;
@@ -641,6 +647,13 @@ namespace Bhisi.Api.Controllers
         public async Task<IActionResult> DepositCash([FromBody] CashDepositDto request)
         {
             if (request.Amount <= 0) return BadRequest("जमा रक्कम शून्यपेक्षा जास्त असणे आवश्यक आहे.");
+
+            var reqAgent = await _context.PigmyAgents.AsNoTracking().FirstOrDefaultAsync(a => a.PigmyAgentID == request.AgentId);
+            if (reqAgent != null && reqAgent.BranchID.HasValue && !User.CanAccessBranch(reqAgent.BranchID.Value))
+            {
+                return Forbid();
+            }
+            request.BranchId = User.ResolveRequiredBranchId(request.BranchId > 0 ? request.BranchId : reqAgent?.BranchID);
 
             if (request.CollectionDateFrom.HasValue && request.CollectionDateTo.HasValue)
             {
@@ -1427,6 +1440,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = $"व्हाउचर क्र. {voucherId} सिस्टीममध्ये सापडले नाही." });
             }
+            if (!User.CanAccessBranch(voucher.BranchID)) return Forbid();
 
             // 1. Try finding deposit by VoucherId
             var deposit = await _context.PigmyAgentCashDeposits
@@ -1526,6 +1540,14 @@ namespace Bhisi.Api.Controllers
             {
                 return StatusCode(403, "आपण फक्त स्वतःचे संकलन पाहू शकता.");
             }
+            if (!IsAgentOnlyCaller(out _) && !User.IsHeadOfficeAdmin())
+            {
+                var colAgentBranch = await _context.PigmyAgents.AsNoTracking()
+                    .Where(a => a.PigmyAgentID == agentId)
+                    .Select(a => a.BranchID)
+                    .FirstOrDefaultAsync();
+                if (colAgentBranch.HasValue && !User.CanAccessBranch(colAgentBranch.Value)) return Forbid();
+            }
             var targetDate = date.Date;
             var nextDate = targetDate.AddDays(1);
             var collections = await _context.PigmyCollections
@@ -1573,10 +1595,16 @@ namespace Bhisi.Api.Controllers
         [Authorize(Roles = "Admin,SuperAdmin,HeadOffice,HO_Manager,Manager,BranchManager,Cashier")]
         public async Task<IActionResult> DeleteDeposit(int id)
         {
-            var deposit = await _context.PigmyAgentCashDeposits.FindAsync(id);
+            var deposit = await _context.PigmyAgentCashDeposits
+                .Include(d => d.Agent)
+                .FirstOrDefaultAsync(d => d.DepositId == id);
             if (deposit == null)
             {
                 return NotFound("भरणा नोंद (Deposit Record) सापडली नाही.");
+            }
+            if (deposit.Agent?.BranchID != null && !User.CanAccessBranch(deposit.Agent.BranchID.Value))
+            {
+                return Forbid();
             }
 
             using var transaction = await _context.Database.BeginTransactionAsync();

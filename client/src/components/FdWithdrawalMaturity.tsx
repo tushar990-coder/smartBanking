@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, markCustomer360Dirty, filterSchemesForBranch } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { 
   BookOpen, 
   Layers, 
@@ -1375,6 +1376,7 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const API_URL = '/api';
 
@@ -3399,32 +3401,51 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
         };
         const response = await axios.post(`${API_URL}/FdAccounts/${selectedAccount.fdAccountID}/MaturedClose`, payload);
         const resData = response.data;
-        if (typeof resData === 'string') {
-          setSuccess(resData);
-        } else if (resData?.message) {
-          setSuccess(`✅ ${resData.message}`);
-        } else {
-          setSuccess('✅ मुदत ठेव परतावा यशस्वीरित्या पूर्ण करण्यात आला.');
-        }
+        const msgText =
+          typeof resData === 'string'
+            ? resData
+            : (resData?.message || 'मुदत ठेव परतावा यशस्वीरित्या पूर्ण करण्यात आला.');
+        const vNo = resData?.voucherNo || resData?.VoucherNo || '';
+        const payoutNum = Number(resData?.netPayout ?? resData?.NetPayout ?? 0);
+        setSaveSuccessModal({
+          title: 'मुदत ठेव परतावा यशस्वी!',
+          subtitle: msgText,
+          details: [
+            ...(selectedAccount.accountNo ? [{ label: 'पावती क्र.', value: String(selectedAccount.receiptNo || selectedAccount.accountNo), mono: true }] : []),
+            ...(vNo ? [{ label: 'व्हाउचर क्र.', value: String(vNo), mono: true }] : []),
+            { label: 'माध्यम', value: paymentMode },
+          ],
+          amountLabel: payoutNum > 0 ? 'अंतिम परतावा' : undefined,
+          amountValue: payoutNum > 0 ? `₹${payoutNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
       } else if (actionType === 'PrematureClose') {
         const response = await axios.post(
           `${API_URL}/FdAccounts/${selectedAccount.fdAccountID}/PrematureClose`,
           basePayload
         );
         const resData = response.data;
-        if (typeof resData === 'string') {
-          setSuccess(resData);
-        } else if (resData?.message || resData?.Message) {
-          const msg = resData.message || resData.Message;
-          const aDays = resData.actualDays ?? resData.ActualDays;
-          const sText = resData.matchedSlab ?? resData.MatchedSlab;
-          const pRate = resData.prematureRate ?? resData.PrematureRate;
-          const nPayout = resData.netPayout ?? resData.NetPayout;
-          const cBack = resData.clawback ?? resData.Clawback;
-          setSuccess(`✅ ${msg} [कालावधी: ${aDays} दिवस | लागू स्लॅब: ${sText || '-'} | अंतिम दर: ${pRate}% | परतावा: ₹${Number(nPayout || 0).toLocaleString()}${cBack > 0 ? ` | संस्थेची बचत: ₹${Number(cBack).toLocaleString()}` : ''}]`);
-        } else {
-          setSuccess(`✅ मुदत पूर्व बंद यशस्वी (${paymentMode})! दिवसांची संख्या: ${resData.actualDays || resData.ActualDays}, मूळ मुद्दल: ₹${selectedAccount.depositAmount.toLocaleString()}, पुनर्गणना केलेले व्याज: ₹${resData.recalcInt || resData.RecalcInt}, दंडात्मक कपात: ₹${resData.clawback || resData.Clawback}, अंतिम पेआउट: ₹${resData.netPayout || resData.NetPayout}`);
-        }
+        const msg =
+          typeof resData === 'string'
+            ? resData
+            : (resData?.message || resData?.Message || 'मुदत ठेव मुदतपूर्व बंद यशस्वी!');
+        const aDays = resData?.actualDays ?? resData?.ActualDays;
+        const sText = resData?.matchedSlab ?? resData?.MatchedSlab;
+        const pRate = resData?.prematureRate ?? resData?.PrematureRate;
+        const nPayout = Number(resData?.netPayout ?? resData?.NetPayout ?? 0);
+        const vNo = resData?.voucherNo || resData?.VoucherNo || '';
+        setSaveSuccessModal({
+          title: 'मुदत ठेव मुदतपूर्व बंद यशस्वी!',
+          subtitle: msg,
+          details: [
+            ...(selectedAccount.accountNo ? [{ label: 'पावती क्र.', value: String(selectedAccount.receiptNo || selectedAccount.accountNo), mono: true }] : []),
+            ...(vNo ? [{ label: 'व्हाउचर क्र.', value: String(vNo), mono: true }] : []),
+            ...(aDays !== undefined ? [{ label: 'कालावधी', value: `${aDays} दिवस`, mono: true }] : []),
+            ...(sText ? [{ label: 'लागू स्लॅब', value: String(sText) }] : []),
+            ...(pRate !== undefined ? [{ label: 'अंतिम दर', value: `${pRate}%`, mono: true }] : []),
+          ],
+          amountLabel: nPayout > 0 ? 'अंतिम परतावा' : undefined,
+          amountValue: nPayout > 0 ? `₹${nPayout.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
       } else if (actionType === 'Renewal') {
         const parsedEditedRate = parseFloat(renewalInterestRateInput);
         const targetScheme = schemes.find(s => s.fdSchemeID === targetSchemeId);
@@ -7438,6 +7459,11 @@ const FdWithdrawalMaturity: React.FC<FdWithdrawalMaturityProps> = ({
           onClose={() => setShowReceiptPrintModal(false)}
         />
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

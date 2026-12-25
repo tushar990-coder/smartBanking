@@ -1397,6 +1397,11 @@ namespace Bhisi.Api.Controllers
                     validationErrors.Add($"ओळ {rowNum}: खातेदार सापडला नाही (CIF/ID: '{row.CustomerCif ?? row.CustomerID?.ToString() ?? "-"}').");
                     continue;
                 }
+                if (isAuthenticated && !isHo && cust.BranchID > 0 && cust.BranchID != callerBranchId)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: खातेदार '{cust.CIFNo}' दुसऱ्या शाखेचा असल्यामुळे आयात करता येत नाही.");
+                    continue;
+                }
 
                 var scheme = ResolveScheme(row);
                 if (scheme == null)
@@ -1420,6 +1425,11 @@ namespace Bhisi.Api.Controllers
                 if (agent == null)
                 {
                     validationErrors.Add($"ओळ {rowNum}: पिग्मी एजंट सापडला नाही ('{row.AgentCodeOrName ?? row.PigmyAgentID?.ToString() ?? "रिकामे"}').");
+                    continue;
+                }
+                if (isAuthenticated && !isHo && agent.BranchID.HasValue && agent.BranchID.Value > 0 && agent.BranchID.Value != callerBranchId)
+                {
+                    validationErrors.Add($"ओळ {rowNum}: पिग्मी एजंट '{agent.AgentName}' दुसऱ्या शाखेचा आहे.");
                     continue;
                 }
 

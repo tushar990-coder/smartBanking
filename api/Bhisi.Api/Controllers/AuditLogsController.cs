@@ -6,12 +6,15 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AuditLogsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -31,11 +34,14 @@ namespace Bhisi.Api.Controllers
             [FromQuery] string? search,
             [FromQuery] DateTime? fromDate,
             [FromQuery] DateTime? toDate,
+            [FromQuery] int? branchId = null,
             [FromQuery] int page = 1,
             [FromQuery] int pageSize = 1000)
         {
             if (page < 1) page = 1;
             if (pageSize < 1 || pageSize > 5000) pageSize = 1000;
+
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
 
             var usersMap = await _context.Users
                 .AsNoTracking()
@@ -43,6 +49,9 @@ namespace Bhisi.Api.Controllers
                 .ToDictionaryAsync(u => u.UserID, u => u.Username);
 
             var query = _context.AuditLogs.AsNoTracking().AsQueryable();
+
+            if (effBranch.HasValue && effBranch.Value > 0)
+                query = query.Where(a => a.BranchID == effBranch.Value);
 
             if (fromDate.HasValue)
                 query = query.Where(a => a.Timestamp >= fromDate.Value.Date);
@@ -83,6 +92,15 @@ namespace Bhisi.Api.Controllers
 
             // Include UserLoginAudits so login, failed login, and lockout security events appear in the Audit Trail Report
             var loginQuery = _context.UserLoginAudits.AsNoTracking().AsQueryable();
+            if (effBranch.HasValue && effBranch.Value > 0)
+            {
+                var branchUserIds = await _context.Users
+                    .AsNoTracking()
+                    .Where(u => u.DefaultBranchID == effBranch.Value)
+                    .Select(u => u.UserID)
+                    .ToListAsync();
+                loginQuery = loginQuery.Where(l => branchUserIds.Contains(l.UserID));
+            }
             if (fromDate.HasValue)
                 loginQuery = loginQuery.Where(l => l.LoginTime >= fromDate.Value.Date);
             if (toDate.HasValue)
@@ -175,6 +193,8 @@ namespace Bhisi.Api.Controllers
             if (log == null) return BadRequest("Audit log data is required.");
 
             log.Timestamp = DateTime.Now;
+            log.BranchID = User.ResolveRequiredBranchId(log.BranchID > 0 ? log.BranchID : null);
+            log.UserID = (log.UserID.HasValue && log.UserID.Value > 0) ? log.UserID : User.GetUserId();
             log.IPAddress ??= HttpContext.Connection.RemoteIpAddress?.ToString();
 
             _context.AuditLogs.Add(log);

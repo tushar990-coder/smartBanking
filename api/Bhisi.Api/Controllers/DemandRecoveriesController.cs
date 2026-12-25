@@ -16,6 +16,7 @@ namespace Bhisi.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
+    [EnforceBranchScope]
     public class DemandRecoveriesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -29,8 +30,9 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/DemandRecoveries
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetDemandRecoveries()
+        public async Task<ActionResult<IEnumerable<object>>> GetDemandRecoveries([FromQuery] int? branchId = null)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             var recQ = _context.DemandRecoveries
                 .AsNoTracking()
@@ -40,6 +42,10 @@ namespace Bhisi.Api.Controllers
                 .Include(d => d.DemandNotice)
                     .ThenInclude(dn => dn!.Branch)
                 .AsQueryable();
+            if (effBranch.HasValue && effBranch.Value > 0)
+            {
+                recQ = recQ.Where(d => d.BranchId == effBranch.Value);
+            }
             if (sessionCutoffEnd.HasValue)
             {
                 var cutoff = sessionCutoffEnd.Value;
@@ -96,6 +102,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound("डिमान्ड वसुली पावती आढळली नाही.");
             }
+            if (!User.CanAccessBranch(recovery.BranchId)) return Forbid();
 
             var memberGroups = recovery.Allocations
                 .GroupBy(a => a.DemandMemberDetailId)
@@ -178,6 +185,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound("डिमान्ड नोटीस आढळली नाही.");
             }
+            if (!User.CanAccessBranch(notice.BranchId)) return Forbid();
 
             var amountOverrides = (request.MemberAmounts ?? new List<BulkMemberRecoveryInputDto>())
                 .ToDictionary(x => x.DemandMemberDetailId, x => x);
@@ -601,14 +609,49 @@ namespace Bhisi.Api.Controllers
                         Amount = branchVoucherTotal
                     });
 
-                    // Aggregate Credits by LedgerID so 500-employee payroll stays clean & fast in Voucher Passing;
-                    // DEPOSIT_LEDGER preserves per-customer lines strictly via CustomerID for customer sub-ledger continuity.
-                    var creditByLedger = new Dictionary<int, decimal>();
-                    var customerCreditVoucherLines = new List<(int LedgerId, int? CustomerId, decimal Amount)>();
-                    void AddCreditLedger(int ledgerId, decimal amt)
+                    // Aggregate Credits branch-wise: local branch credits stay on collecting Receipt voucher;
+                    // remote branch credits post through bidirectional IBT Journal vouchers so every branch balances Dr == Cr.
+                    var localCreditByLedger = new Dictionary<int, decimal>();
+                    var localCustomerCreditLines = new List<(int LedgerId, int? CustomerId, decimal Amount)>();
+                    var remoteCreditByBranch = new Dictionary<int, Dictionary<int, decimal>>();
+                    var remoteCustomerLinesByBranch = new Dictionary<int, List<(int LedgerId, int? CustomerId, decimal Amount)>>();
+
+                    void AddCreditLedgerForBranch(int accountBranchId, int ledgerId, decimal amt)
                     {
                         if (amt <= 0m) return;
-                        creditByLedger[ledgerId] = Math.Round((creditByLedger.TryGetValue(ledgerId, out decimal cur) ? cur : 0m) + amt, 2, MidpointRounding.AwayFromZero);
+                        int effAccBranch = accountBranchId > 0 ? accountBranchId : branchId;
+                        if (effAccBranch == branchId)
+                        {
+                            localCreditByLedger[ledgerId] = Math.Round((localCreditByLedger.TryGetValue(ledgerId, out decimal cur) ? cur : 0m) + amt, 2, MidpointRounding.AwayFromZero);
+                        }
+                        else
+                        {
+                            if (!remoteCreditByBranch.TryGetValue(effAccBranch, out var rDict))
+                            {
+                                rDict = new Dictionary<int, decimal>();
+                                remoteCreditByBranch[effAccBranch] = rDict;
+                            }
+                            rDict[ledgerId] = Math.Round((rDict.TryGetValue(ledgerId, out decimal cur) ? cur : 0m) + amt, 2, MidpointRounding.AwayFromZero);
+                        }
+                    }
+
+                    void AddCustomerCreditLineForBranch(int accountBranchId, int ledgerId, int? customerId, decimal amt)
+                    {
+                        if (amt <= 0m) return;
+                        int effAccBranch = accountBranchId > 0 ? accountBranchId : branchId;
+                        if (effAccBranch == branchId)
+                        {
+                            localCustomerCreditLines.Add((ledgerId, customerId, amt));
+                        }
+                        else
+                        {
+                            if (!remoteCustomerLinesByBranch.TryGetValue(effAccBranch, out var rList))
+                            {
+                                rList = new List<(int LedgerId, int? CustomerId, decimal Amount)>();
+                                remoteCustomerLinesByBranch[effAccBranch] = rList;
+                            }
+                            rList.Add((ledgerId, customerId, amt));
+                        }
                     }
 
                     int noticeSeq = 0;
@@ -868,10 +911,10 @@ namespace Bhisi.Api.Controllers
                                             foreach (var sRow in lSch) _context.Entry(sRow).State = EntityState.Modified;
                                         }
 
-                                        AddCreditLedger(loanLedgerId, loanPrinPaid);
-                                        AddCreditLedger(recIntLedgerId > 0 ? recIntLedgerId : intLedgerId, recIntPaid);
-                                        AddCreditLedger(intLedgerId > 0 ? intLedgerId : recIntLedgerId, freshIntPaid);
-                                        AddCreditLedger(ovdIntLedgerId, loanPenPaid);
+                                        AddCreditLedgerForBranch(loan.BranchID, loanLedgerId, loanPrinPaid);
+                                        AddCreditLedgerForBranch(loan.BranchID, recIntLedgerId > 0 ? recIntLedgerId : intLedgerId, recIntPaid);
+                                        AddCreditLedgerForBranch(loan.BranchID, intLedgerId > 0 ? intLedgerId : recIntLedgerId, freshIntPaid);
+                                        AddCreditLedgerForBranch(loan.BranchID, ovdIntLedgerId, loanPenPaid);
 
                                         remPen = Math.Max(0m, Math.Round(remPen - loanPenPaid, 2, MidpointRounding.AwayFromZero));
                                         remInt = Math.Max(0m, Math.Round(remInt - loanIntPaid, 2, MidpointRounding.AwayFromZero));
@@ -920,7 +963,7 @@ namespace Bhisi.Api.Controllers
                                                 LoanScheduleGenerator.SynchronizeSchedules(loan, lSch2, lCol2);
                                                 foreach (var sRow in lSch2) _context.Entry(sRow).State = EntityState.Modified;
                                             }
-                                            AddCreditLedger(loanLedgerId, extraPrin);
+                                            AddCreditLedgerForBranch(loan.BranchID, loanLedgerId, extraPrin);
                                             remPrin = Math.Max(0m, Math.Round(remPrin - extraPrin, 2, MidpointRounding.AwayFromZero));
                                         }
                                     }
@@ -971,7 +1014,7 @@ namespace Bhisi.Api.Controllers
                                     _context.SavingTransactions.Add(savTxn);
                                     await _context.SaveChangesAsync();
                                     generatedSubIds.Add(savTxn.TransactionID);
-                                    AddCreditLedger(savLiabId, allocPrin);
+                                    AddCreditLedgerForBranch(savAcc.BranchID, savLiabId, allocPrin);
                                 }
                                 else if (ci.ItemType == "RD")
                                 {
@@ -1020,7 +1063,7 @@ namespace Bhisi.Api.Controllers
                                     await RdInstallmentCollectionRollbackHelper.ReconcileRdSchedulesWithDepositedAmountAsync(
                                         _context, rdAcc, fallbackPaidDate: recoveryDate);
 
-                                    AddCreditLedger(rdLiabLedgerId, allocPrin);
+                                    AddCreditLedgerForBranch(rdAcc.BranchID, rdLiabLedgerId, allocPrin);
                                 }
                                 else if (ci.ItemType == "SHARE")
                                 {
@@ -1067,7 +1110,8 @@ namespace Bhisi.Api.Controllers
                                     await _context.SaveChangesAsync();
                                     generatedSubIds.Add(shTx.TransactionId);
 
-                                    AddCreditLedger(shareLedgerId, allocPrin);
+                                    int shareOwnerBranchId = detail.Customer?.BranchID ?? branchId;
+                                    AddCreditLedgerForBranch(shareOwnerBranchId, shareLedgerId, allocPrin);
                                 }
                                 else if (ci.ItemType == "PIGMY")
                                 {
@@ -1108,7 +1152,7 @@ namespace Bhisi.Api.Controllers
                                     _context.PigmyTransactions.Add(pgTx);
                                     await _context.SaveChangesAsync();
                                     generatedSubIds.Add(pgTx.PigmyTransactionID);
-                                    AddCreditLedger(pgLiabLedgerId, allocPrin);
+                                    AddCreditLedgerForBranch(pgAcc.BranchID, pgLiabLedgerId, allocPrin);
                                 }
                                 else if (ci.ItemType == "DEPOSIT_LEDGER")
                                 {
@@ -1119,7 +1163,7 @@ namespace Bhisi.Api.Controllers
                                         await transaction.RollbackAsync();
                                         return BadRequest($"{memberName} ({ci.ColumnHeaderMr}): ठेव जमा लेजर मॅप केलेले नाही.");
                                     }
-                                    customerCreditVoucherLines.Add((depLedgerId, custId > 0 ? custId : (int?)null, allocPrin));
+                                    AddCustomerCreditLineForBranch(detail.Customer?.BranchID ?? branchId, depLedgerId, custId > 0 ? custId : (int?)null, allocPrin);
                                 }
                                 else // LEDGER_OTHER
                                 {
@@ -1130,7 +1174,7 @@ namespace Bhisi.Api.Controllers
                                         await transaction.RollbackAsync();
                                         return BadRequest($"{memberName} ({ci.ColumnHeaderMr}): जमा लेजर मॅप केलेले नाही.");
                                     }
-                                    AddCreditLedger(otherLedgerId, allocPrin);
+                                    AddCreditLedgerForBranch(detail.Customer?.BranchID ?? branchId, otherLedgerId, allocPrin);
                                 }
 
                                 ci.RecoveredPrincipalOrDeposit = Math.Round(ci.RecoveredPrincipalOrDeposit + allocPrin, 2, MidpointRounding.AwayFromZero);
@@ -1197,7 +1241,7 @@ namespace Bhisi.Api.Controllers
                         });
                     }
 
-                    foreach (var kv in creditByLedger)
+                    foreach (var kv in localCreditByLedger)
                     {
                         _context.VoucherDetails.Add(new VoucherDetail
                         {
@@ -1208,7 +1252,7 @@ namespace Bhisi.Api.Controllers
                         });
                     }
 
-                    foreach (var custLine in customerCreditVoucherLines
+                    foreach (var custLine in localCustomerCreditLines
                         .GroupBy(x => (x.LedgerId, x.CustomerId))
                         .Select(g => new
                         {
@@ -1226,6 +1270,125 @@ namespace Bhisi.Api.Controllers
                             DrCr = "Cr",
                             Amount = custLine.Amount
                         });
+                    }
+
+                    var remoteBranches = remoteCreditByBranch.Keys
+                        .Union(remoteCustomerLinesByBranch.Keys)
+                        .Distinct()
+                        .OrderBy(x => x)
+                        .ToList();
+
+                    var createdRemoteIbtVouchers = new List<Voucher>();
+                    foreach (var remoteBranchId in remoteBranches)
+                    {
+                        remoteCreditByBranch.TryGetValue(remoteBranchId, out var rLedgers);
+                        rLedgers ??= new Dictionary<int, decimal>();
+                        remoteCustomerLinesByBranch.TryGetValue(remoteBranchId, out var rCustLines);
+                        rCustLines ??= new List<(int LedgerId, int? CustomerId, decimal Amount)>();
+
+                        decimal remoteTotal = Math.Round(
+                            rLedgers.Values.Sum() + rCustLines.Sum(x => x.Amount),
+                            2,
+                            MidpointRounding.AwayFromZero);
+                        if (remoteTotal <= 0m) continue;
+
+                        string? remoteDateErr = await TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                            _context,
+                            remoteBranchId,
+                            recoveryDate,
+                            "आंतर-शाखा पगार डिमान्ड वसुली");
+                        if (remoteDateErr != null)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(remoteDateErr);
+                        }
+
+                        var (counterIbtLedgerId, homeIbtLedgerId) = await IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(
+                            _context,
+                            branchId,
+                            remoteBranchId);
+
+                        // Credit IBT clearing on collecting branch Receipt voucher
+                        _context.VoucherDetails.Add(new VoucherDetail
+                        {
+                            VoucherID = voucher.VoucherID,
+                            LedgerID = counterIbtLedgerId,
+                            DrCr = "Cr",
+                            Amount = remoteTotal
+                        });
+                        voucher.IsIbtVoucher = true;
+                        if (!voucher.TargetBranchID.HasValue)
+                        {
+                            voucher.TargetBranchID = remoteBranchId;
+                        }
+
+                        string ibtVchNo = await VoucherNumberHelper.NextVoucherNoAsync(_context, $"VCH-DMD-IBT-{recoveryDate:yyyyMMdd}-", 4);
+                        var remoteVoucher = new Voucher
+                        {
+                            BranchID = remoteBranchId,
+                            VoucherNo = ibtVchNo,
+                            VoucherDate = recoveryDate,
+                            VoucherType = "Journal",
+                            Status = "Pending",
+                            TotalAmount = remoteTotal,
+                            IsIbtVoucher = true,
+                            TargetBranchID = branchId,
+                            RelatedVoucherID = voucher.VoucherID,
+                            Narration = $"[IBT] पगार डिमान्ड वसुली जमा (शाखा #{branchId} कडून) - नोटीस {noticeNumbersCsv} ({employerNamesCsv}){refSuffix}",
+                            CreatedBy = createdByUserId,
+                            CreatedOn = DateTime.UtcNow
+                        };
+                        _context.Vouchers.Add(remoteVoucher);
+                        await _context.SaveChangesAsync();
+
+                        _context.VoucherDetails.Add(new VoucherDetail
+                        {
+                            VoucherID = remoteVoucher.VoucherID,
+                            LedgerID = homeIbtLedgerId,
+                            DrCr = "Dr",
+                            Amount = remoteTotal
+                        });
+
+                        foreach (var kv in rLedgers)
+                        {
+                            _context.VoucherDetails.Add(new VoucherDetail
+                            {
+                                VoucherID = remoteVoucher.VoucherID,
+                                LedgerID = kv.Key,
+                                DrCr = "Cr",
+                                Amount = kv.Value
+                            });
+                        }
+
+                        foreach (var custLine in rCustLines
+                            .GroupBy(x => (x.LedgerId, x.CustomerId))
+                            .Select(g => new
+                            {
+                                g.Key.LedgerId,
+                                g.Key.CustomerId,
+                                Amount = Math.Round(g.Sum(i => i.Amount), 2, MidpointRounding.AwayFromZero)
+                            })
+                            .Where(x => x.Amount > 0m))
+                        {
+                            _context.VoucherDetails.Add(new VoucherDetail
+                            {
+                                VoucherID = remoteVoucher.VoucherID,
+                                LedgerID = custLine.LedgerId,
+                                CustomerID = custLine.CustomerId,
+                                DrCr = "Cr",
+                                Amount = custLine.Amount
+                            });
+                        }
+
+                        await _context.SaveChangesAsync();
+                        await VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, remoteVoucher.VoucherID, remoteVoucher.VoucherNo);
+                        createdRemoteIbtVouchers.Add(remoteVoucher);
+                    }
+
+                    if (createdRemoteIbtVouchers.Count == 1)
+                    {
+                        voucher.RelatedVoucherID = createdRemoteIbtVouchers[0].VoucherID;
+                        _context.Entry(voucher).State = EntityState.Modified;
                     }
 
                     await _context.SaveChangesAsync();

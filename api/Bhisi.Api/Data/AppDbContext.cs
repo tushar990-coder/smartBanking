@@ -670,5 +670,163 @@ namespace Bhisi.Api.Data
             configurationBuilder.Properties<decimal>().HavePrecision(18, 2);
             base.ConfigureConventions(configurationBuilder);
         }
+
+        private bool HasAddedBranchStampCandidates()
+        {
+            foreach (var entry in ChangeTracker.Entries())
+            {
+                if (entry.State == EntityState.Added &&
+                    (entry.Entity is ShareAccount ||
+                     entry.Entity is ShareTransaction ||
+                     entry.Entity is ShareCertificate ||
+                     entry.Entity is PigmyCollection ||
+                     entry.Entity is PigmyTransaction ||
+                     entry.Entity is SavingAccountClosing))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void PopulateMissingBranchIdsSync()
+        {
+            if (!HasAddedBranchStampCandidates()) return;
+            try
+            {
+                foreach (var entry in ChangeTracker.Entries().Where(e => e.State == EntityState.Added).ToList())
+                {
+                    switch (entry.Entity)
+                    {
+                        case ShareAccount sa when !sa.BranchID.HasValue || sa.BranchID.Value <= 0:
+                            int? saBranch = (sa.Member?.BranchID > 0 ? sa.Member.BranchID : (int?)null)
+                                ?? (sa.Customer?.BranchID > 0 ? sa.Customer.BranchID : (int?)null)
+                                ?? (sa.MemberId > 0 ? Members.AsNoTracking().Where(m => m.MemberID == sa.MemberId).Select(m => (int?)m.BranchID).FirstOrDefault() : null)
+                                ?? (sa.CustomerID > 0 ? Customers.AsNoTracking().Where(c => c.CustomerID == sa.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefault() : null);
+                            if (saBranch.HasValue && saBranch.Value > 0) sa.BranchID = saBranch.Value;
+                            break;
+
+                        case ShareTransaction st when !st.BranchID.HasValue || st.BranchID.Value <= 0:
+                            int? stBranch = (st.ShareAccount?.BranchID > 0 ? st.ShareAccount.BranchID : (int?)null)
+                                ?? (st.Voucher?.BranchID > 0 ? st.Voucher.BranchID : (int?)null)
+                                ?? (st.Customer?.BranchID > 0 ? st.Customer.BranchID : (int?)null)
+                                ?? (st.ShareAccountId > 0 ? ShareAccounts.AsNoTracking().Where(s => s.ShareAccountId == st.ShareAccountId).Select(s => s.BranchID).FirstOrDefault() : null)
+                                ?? (st.CustomerID > 0 ? Customers.AsNoTracking().Where(c => c.CustomerID == st.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefault() : null);
+                            if (stBranch.HasValue && stBranch.Value > 0) st.BranchID = stBranch.Value;
+                            break;
+
+                        case ShareCertificate sc when !sc.BranchID.HasValue || sc.BranchID.Value <= 0:
+                            int? scBranch = (sc.ShareAccount?.BranchID > 0 ? sc.ShareAccount.BranchID : (int?)null)
+                                ?? (sc.Customer?.BranchID > 0 ? sc.Customer.BranchID : (int?)null)
+                                ?? (sc.ShareAccountId > 0 ? ShareAccounts.AsNoTracking().Where(s => s.ShareAccountId == sc.ShareAccountId).Select(s => s.BranchID).FirstOrDefault() : null)
+                                ?? (sc.CustomerID > 0 ? Customers.AsNoTracking().Where(c => c.CustomerID == sc.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefault() : null);
+                            if (scBranch.HasValue && scBranch.Value > 0) sc.BranchID = scBranch.Value;
+                            break;
+
+                        case PigmyCollection pc when !pc.BranchID.HasValue || pc.BranchID.Value <= 0:
+                            int? pcBranch = (pc.PigmyAccount?.BranchID > 0 ? pc.PigmyAccount.BranchID : (int?)null)
+                                ?? (pc.Agent?.BranchID > 0 ? pc.Agent.BranchID : (int?)null)
+                                ?? (pc.Voucher?.BranchID > 0 ? pc.Voucher.BranchID : (int?)null)
+                                ?? (pc.PigmyAccountId > 0 ? PigmyAccounts.AsNoTracking().Where(p => p.PigmyAccountID == pc.PigmyAccountId).Select(p => (int?)p.BranchID).FirstOrDefault() : null);
+                            if (pcBranch.HasValue && pcBranch.Value > 0) pc.BranchID = pcBranch.Value;
+                            break;
+
+                        case PigmyTransaction pt when !pt.BranchID.HasValue || pt.BranchID.Value <= 0:
+                            int? ptBranch = (pt.PigmyAccount?.BranchID > 0 ? pt.PigmyAccount.BranchID : (int?)null)
+                                ?? (pt.PigmyAccountID > 0 ? PigmyAccounts.AsNoTracking().Where(p => p.PigmyAccountID == pt.PigmyAccountID).Select(p => (int?)p.BranchID).FirstOrDefault() : null);
+                            if (ptBranch.HasValue && ptBranch.Value > 0) pt.BranchID = ptBranch.Value;
+                            break;
+
+                        case SavingAccountClosing sav when !sav.BranchID.HasValue || sav.BranchID.Value <= 0:
+                            int? savBranch = (sav.SavingAccount?.BranchID > 0 ? sav.SavingAccount.BranchID : (int?)null)
+                                ?? (sav.Customer?.BranchID > 0 ? sav.Customer.BranchID : (int?)null)
+                                ?? (sav.SavingAccountID > 0 ? SavingAccountMasters.AsNoTracking().Where(s => s.SavingAccountID == sav.SavingAccountID).Select(s => (int?)s.BranchID).FirstOrDefault() : null)
+                                ?? (sav.CustomerID > 0 ? Customers.AsNoTracking().Where(c => c.CustomerID == sav.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefault() : null);
+                            if (savBranch.HasValue && savBranch.Value > 0) sav.BranchID = savBranch.Value;
+                            break;
+                    }
+                }
+            }
+            catch
+            {
+                // Never block saves if optional BranchID auto-stamping encounters an edge case
+            }
+        }
+
+        private async Task PopulateMissingBranchIdsAsync(CancellationToken cancellationToken)
+        {
+            if (!HasAddedBranchStampCandidates()) return;
+            try
+            {
+                foreach (var entry in ChangeTracker.Entries().Where(e => e.State == EntityState.Added).ToList())
+                {
+                    switch (entry.Entity)
+                    {
+                        case ShareAccount sa when !sa.BranchID.HasValue || sa.BranchID.Value <= 0:
+                            int? saBranch = (sa.Member?.BranchID > 0 ? sa.Member.BranchID : (int?)null)
+                                ?? (sa.Customer?.BranchID > 0 ? sa.Customer.BranchID : (int?)null)
+                                ?? (sa.MemberId > 0 ? await Members.AsNoTracking().Where(m => m.MemberID == sa.MemberId).Select(m => (int?)m.BranchID).FirstOrDefaultAsync(cancellationToken) : null)
+                                ?? (sa.CustomerID > 0 ? await Customers.AsNoTracking().Where(c => c.CustomerID == sa.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefaultAsync(cancellationToken) : null);
+                            if (saBranch.HasValue && saBranch.Value > 0) sa.BranchID = saBranch.Value;
+                            break;
+
+                        case ShareTransaction st when !st.BranchID.HasValue || st.BranchID.Value <= 0:
+                            int? stBranch = (st.ShareAccount?.BranchID > 0 ? st.ShareAccount.BranchID : (int?)null)
+                                ?? (st.Voucher?.BranchID > 0 ? st.Voucher.BranchID : (int?)null)
+                                ?? (st.Customer?.BranchID > 0 ? st.Customer.BranchID : (int?)null)
+                                ?? (st.ShareAccountId > 0 ? await ShareAccounts.AsNoTracking().Where(s => s.ShareAccountId == st.ShareAccountId).Select(s => s.BranchID).FirstOrDefaultAsync(cancellationToken) : null)
+                                ?? (st.CustomerID > 0 ? await Customers.AsNoTracking().Where(c => c.CustomerID == st.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefaultAsync(cancellationToken) : null);
+                            if (stBranch.HasValue && stBranch.Value > 0) st.BranchID = stBranch.Value;
+                            break;
+
+                        case ShareCertificate sc when !sc.BranchID.HasValue || sc.BranchID.Value <= 0:
+                            int? scBranch = (sc.ShareAccount?.BranchID > 0 ? sc.ShareAccount.BranchID : (int?)null)
+                                ?? (sc.Customer?.BranchID > 0 ? sc.Customer.BranchID : (int?)null)
+                                ?? (sc.ShareAccountId > 0 ? await ShareAccounts.AsNoTracking().Where(s => s.ShareAccountId == sc.ShareAccountId).Select(s => s.BranchID).FirstOrDefaultAsync(cancellationToken) : null)
+                                ?? (sc.CustomerID > 0 ? await Customers.AsNoTracking().Where(c => c.CustomerID == sc.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefaultAsync(cancellationToken) : null);
+                            if (scBranch.HasValue && scBranch.Value > 0) sc.BranchID = scBranch.Value;
+                            break;
+
+                        case PigmyCollection pc when !pc.BranchID.HasValue || pc.BranchID.Value <= 0:
+                            int? pcBranch = (pc.PigmyAccount?.BranchID > 0 ? pc.PigmyAccount.BranchID : (int?)null)
+                                ?? (pc.Agent?.BranchID > 0 ? pc.Agent.BranchID : (int?)null)
+                                ?? (pc.Voucher?.BranchID > 0 ? pc.Voucher.BranchID : (int?)null)
+                                ?? (pc.PigmyAccountId > 0 ? await PigmyAccounts.AsNoTracking().Where(p => p.PigmyAccountID == pc.PigmyAccountId).Select(p => (int?)p.BranchID).FirstOrDefaultAsync(cancellationToken) : null);
+                            if (pcBranch.HasValue && pcBranch.Value > 0) pc.BranchID = pcBranch.Value;
+                            break;
+
+                        case PigmyTransaction pt when !pt.BranchID.HasValue || pt.BranchID.Value <= 0:
+                            int? ptBranch = (pt.PigmyAccount?.BranchID > 0 ? pt.PigmyAccount.BranchID : (int?)null)
+                                ?? (pt.PigmyAccountID > 0 ? await PigmyAccounts.AsNoTracking().Where(p => p.PigmyAccountID == pt.PigmyAccountID).Select(p => (int?)p.BranchID).FirstOrDefaultAsync(cancellationToken) : null);
+                            if (ptBranch.HasValue && ptBranch.Value > 0) pt.BranchID = ptBranch.Value;
+                            break;
+
+                        case SavingAccountClosing sav when !sav.BranchID.HasValue || sav.BranchID.Value <= 0:
+                            int? savBranch = (sav.SavingAccount?.BranchID > 0 ? sav.SavingAccount.BranchID : (int?)null)
+                                ?? (sav.Customer?.BranchID > 0 ? sav.Customer.BranchID : (int?)null)
+                                ?? (sav.SavingAccountID > 0 ? await SavingAccountMasters.AsNoTracking().Where(s => s.SavingAccountID == sav.SavingAccountID).Select(s => (int?)s.BranchID).FirstOrDefaultAsync(cancellationToken) : null)
+                                ?? (sav.CustomerID > 0 ? await Customers.AsNoTracking().Where(c => c.CustomerID == sav.CustomerID).Select(c => (int?)c.BranchID).FirstOrDefaultAsync(cancellationToken) : null);
+                            if (savBranch.HasValue && savBranch.Value > 0) sav.BranchID = savBranch.Value;
+                            break;
+                    }
+                }
+            }
+            catch
+            {
+                // Never block saves if optional BranchID auto-stamping encounters an edge case
+            }
+        }
+
+        public override int SaveChanges(bool acceptAllChangesOnSuccess)
+        {
+            PopulateMissingBranchIdsSync();
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+
+        public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+        {
+            await PopulateMissingBranchIdsAsync(cancellationToken);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
     }
 }

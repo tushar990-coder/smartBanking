@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatLocalYmd } from '../utils/businessDateUtils';
-import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterData, invalidateApiCache, filterSchemesForBranch } from '../utils/apiCache';
 import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
@@ -18,6 +18,7 @@ import DeceasedClaimSettlementModal from './DeceasedClaimSettlementModal';
 import ShareCertificatePreview from './ShareCertificatePreview';
 import VoucherPrint from './VoucherPrint';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Customer extends CustomerOption {
   customerID: number;
@@ -110,7 +111,7 @@ interface MemberMasterProps {
 }
 
 export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers') || []);
   const [members, setMembers] = useState<Member[]>(() => getCachedMasterData<Member[]>('/api/Members') || []);
   const [branches, setBranches] = useState<Branch[]>(() => getCachedMasterData<Branch[]>('/api/Branches') || []);
@@ -120,6 +121,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [deletingMemberId, setDeletingMemberId] = useState<number | null>(null);
   const [listModalNotice, setListModalNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -345,7 +347,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
   const fetchShareSchemes = async () => {
     try {
-      const activeBranch = !isHOUser && lockedBranchId ? lockedBranchId : (user?.branchID || 1);
+      const activeBranch = resolveWriteBranchId(user, globalBranchId);
       const response = await fetch(`/api/ShareSchemes?branchId=${activeBranch}`, { headers: getAuthHeaders() });
       if (response.ok && isMountedRef.current) {
         const raw = await response.json();
@@ -911,7 +913,10 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
 
           setSuccess(`नवीन सभासद नोंदणी व भाग वाटप यशस्वी! पावती व्हाउचर क्र. ${vchNo || 'तयार झाले'} (रक्कम: ₹${totalPayable.toLocaleString('en-IN')}) व्यवस्थापक मंजुरीसाठी (Voucher Passing) प्रलंबित आहे.`);
         } else {
-          setSuccess("सभासद माहिती यशस्वीरित्या अद्ययावत केली!");
+          setSaveSuccessModal({
+            title: 'सभासद माहिती अद्ययावत!',
+            subtitle: 'सभासद माहिती यशस्वीरित्या अद्ययावत केली!',
+          });
         }
 
         resetForm();
@@ -946,7 +951,7 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
       fetchCustomerSavingAccounts(member.customerID);
     }
     setFormData({
-      branchID: member.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, member.branchID, globalBranchId),
       memberCode: member.memberCode || '',
       legacyMemberNo: member.legacyMemberNo || (member as any).oldMemberCode || '',
       cifNo: member.cifNo || '',
@@ -1016,7 +1021,10 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
         invalidateApiCache('/api/customers');
         invalidateApiCache('/api/shareaccounts');
         invalidateApiCache('/api/vouchers');
-        setSuccess(msg);
+        setSaveSuccessModal({
+          title: 'सभासद डिलीट केला!',
+          subtitle: msg,
+        });
         setListModalNotice({ type: 'success', text: msg });
         await fetchMembers();
         await fetchNextMemberCode();
@@ -2334,6 +2342,11 @@ export default function MemberMaster({ onNavigate }: MemberMasterProps = {}) {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

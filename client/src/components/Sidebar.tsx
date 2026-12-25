@@ -595,9 +595,9 @@ export default function Sidebar({
               {renderSubDot(activeTab === 'pigmy-interest')}
               <span className="truncate">पिग्मी व्याज आकारणी</span>
             </li>
-            <li className={getSubItemClass(activeTab === 'pigmy-closure')} onClick={() => handleNavigate('pigmy-closure')}>
+            <li className={getSubItemClass(activeTab === 'pigmy-closure')} onClick={() => handleNavigate('pigmy-closure')} title="पिग्मी विड्रॉल व खाते बंद व्यवस्थापन">
               {renderSubDot(activeTab === 'pigmy-closure')}
-              <span className="truncate">खाते बंद (Closure)</span>
+              <span className="truncate">पिग्मी विड्रॉल व खाते बंद व्यवस्थापन</span>
             </li>
           </ul>
         )}

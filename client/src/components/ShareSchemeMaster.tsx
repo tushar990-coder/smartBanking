@@ -6,7 +6,6 @@ import {
   Edit2,
   Trash2,
   RefreshCw,
-  CheckCircle,
   XCircle,
   BookOpen,
   RotateCcw,
@@ -32,6 +31,7 @@ import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -119,7 +119,7 @@ const ShareSchemeMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editSchemeId, setEditSchemeId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -357,7 +357,6 @@ const ShareSchemeMaster: React.FC = () => {
       dividendPayableLedgerID: scheme.dividendPayableLedgerID || 0
     });
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -374,7 +373,10 @@ const ShareSchemeMaster: React.FC = () => {
     if (!window.confirm('तुम्हाला खरोखर ही भाग भांडवल योजना काढून टाकायची आहे का?')) return;
     try {
       await axios.delete(`${API_URL}/ShareSchemes/${id}`);
-      setSuccess('भाग भांडवल योजना यशस्वीरीत्या काढून टाकली!');
+      setSaveSuccessModal({
+        title: 'भाग भांडवल योजना काढली!',
+        subtitle: 'भाग भांडवल योजना यशस्वीरीत्या काढून टाकली!',
+      });
       fetchSchemes();
       if (editSchemeId === id) resetForm();
     } catch (err: any) {
@@ -415,13 +417,11 @@ const ShareSchemeMaster: React.FC = () => {
     });
     fetchNextSchemeCode('Regular');
     setError('');
-    setSuccess('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.schemeName.trim()) {
       setError('कृपया योजनेचे नाव टाका.');
@@ -475,10 +475,16 @@ const ShareSchemeMaster: React.FC = () => {
           ...payload,
           shareSchemeId: editSchemeId
         });
-        setSuccess('भाग भांडवल योजना यशस्वीरीत्या अद्ययावत (Updated) झाली!');
+        setSaveSuccessModal({
+          title: 'भाग भांडवल योजना अद्ययावत!',
+          subtitle: 'भाग भांडवल योजना यशस्वीरीत्या अद्ययावत (Updated) झाली!',
+        });
       } else {
         await axios.post(`${API_URL}/ShareSchemes`, payload);
-        setSuccess('नवीन भाग भांडवल योजना यशस्वीरीत्या सेव्ह (Saved) झाली!');
+        setSaveSuccessModal({
+          title: 'नवीन भाग भांडवल योजना सेव्ह!',
+          subtitle: 'नवीन भाग भांडवल योजना यशस्वीरीत्या सेव्ह (Saved) झाली!',
+        });
       }
 
       await fetchSchemes();
@@ -612,14 +618,6 @@ const ShareSchemeMaster: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -1258,6 +1256,11 @@ const ShareSchemeMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

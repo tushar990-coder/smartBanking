@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AssetMaintenancesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -33,6 +37,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<AssetMaintenance>>> GetAssetMaintenances([FromQuery] int? assetId, [FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.AssetMaintenances
                                 .Include(m => m.Asset)
                                 .Include(m => m.Voucher)
@@ -41,9 +46,9 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(m => m.AssetID == assetId.Value);
             }
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(m => m.BranchID == branchId.Value);
+                query = query.Where(m => m.BranchID == effBranch.Value);
             }
             return await query.OrderByDescending(m => m.MaintenanceDate).ToListAsync();
         }
@@ -62,12 +67,10 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("मालमत्ता सापडली नाही. (Asset not found.)");
             }
+            if (!User.CanAccessBranch(asset.BranchID)) return Forbid();
 
             // Ensure branch context
-            if (request.Maintenance.BranchID <= 0)
-            {
-                request.Maintenance.BranchID = asset.BranchID;
-            }
+            request.Maintenance.BranchID = User.ResolveRequiredBranchId(request.Maintenance.BranchID > 0 ? request.Maintenance.BranchID : asset.BranchID);
 
             // Auto-resolve branch cash ledger if no credit ledger provided
             if (request.PostVoucher && Helpers.BankLedgerHelper.IsBankPaymentMode(request.PaymentMode)) { var bankCheck = await Helpers.BankLedgerHelper.ValidateBankLedgerAsync(_context, request.CreditLedgerID); if (!bankCheck.IsValid) return BadRequest(bankCheck.ErrorMessage); request.CreditLedgerID = bankCheck.LedgerId; } else if (request.PostVoucher && (!request.CreditLedgerID.HasValue || request.CreditLedgerID.Value <= 0))

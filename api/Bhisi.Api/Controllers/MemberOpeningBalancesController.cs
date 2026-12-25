@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 using Bhisi.Api.Filters;
 
@@ -13,6 +15,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class MemberOpeningBalancesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -24,13 +28,23 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/MemberOpeningBalances
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<MemberOpeningBalance>>> GetMemberOpeningBalances()
+        public async Task<ActionResult<IEnumerable<MemberOpeningBalance>>> GetMemberOpeningBalances([FromQuery] int? branchId = null)
         {
-            return await _context.MemberOpeningBalances
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
+            var query = _context.MemberOpeningBalances
                                  .Include(m => m.Member)
                                  .Include(m => m.Customer)
                                  .Include(m => m.Ledger)
-                                 .ToListAsync();
+                                 .AsQueryable();
+
+            if (effBranch.HasValue && effBranch.Value > 0)
+            {
+                query = query.Where(m =>
+                    (m.Member != null && m.Member.BranchID == effBranch.Value) ||
+                    (m.Customer != null && m.Customer.BranchID == effBranch.Value));
+            }
+
+            return await query.ToListAsync();
         }
 
         // GET: api/MemberOpeningBalances/5
@@ -48,6 +62,9 @@ namespace Bhisi.Api.Controllers
                 return NotFound();
             }
 
+            int recordBranch = memberOpeningBalance.Member?.BranchID ?? memberOpeningBalance.Customer?.BranchID ?? 0;
+            if (recordBranch > 0 && !User.CanAccessBranch(recordBranch)) return Forbid();
+
             return memberOpeningBalance;
         }
 
@@ -64,11 +81,16 @@ namespace Bhisi.Api.Controllers
                 return BadRequest();
             }
 
-            var existingRecord = await _context.MemberOpeningBalances.FindAsync(id);
+            var existingRecord = await _context.MemberOpeningBalances
+                .Include(m => m.Member)
+                .Include(m => m.Customer)
+                .FirstOrDefaultAsync(m => m.MemberOpeningBalanceID == id);
             if (existingRecord == null)
             {
                 return NotFound();
             }
+            int existingBranch = existingRecord.Member?.BranchID ?? existingRecord.Customer?.BranchID ?? 0;
+            if (existingBranch > 0 && !User.CanAccessBranch(existingBranch)) return Forbid();
 
             Member? mem = null;
             if (memberOpeningBalance.CustomerID.HasValue && memberOpeningBalance.CustomerID.Value > 0)
@@ -156,6 +178,15 @@ namespace Bhisi.Api.Controllers
                 }
             }
             if (mem != null) memberOpeningBalance.MemberID = mem.MemberID;
+            int targetBranch = mem?.BranchID ?? 0;
+            if (targetBranch == 0 && memberOpeningBalance.CustomerID.HasValue && memberOpeningBalance.CustomerID.Value > 0)
+            {
+                targetBranch = await _context.Customers
+                    .Where(c => c.CustomerID == memberOpeningBalance.CustomerID.Value)
+                    .Select(c => c.BranchID)
+                    .FirstOrDefaultAsync();
+            }
+            if (targetBranch > 0 && !User.CanAccessBranch(targetBranch)) return Forbid();
 
             memberOpeningBalance.CreatedOn = DateTime.Now;
             _context.MemberOpeningBalances.Add(memberOpeningBalance);
@@ -174,11 +205,16 @@ namespace Bhisi.Api.Controllers
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { message = lockError });
 
-            var memberOpeningBalance = await _context.MemberOpeningBalances.FindAsync(id);
+            var memberOpeningBalance = await _context.MemberOpeningBalances
+                .Include(m => m.Member)
+                .Include(m => m.Customer)
+                .FirstOrDefaultAsync(m => m.MemberOpeningBalanceID == id);
             if (memberOpeningBalance == null)
             {
                 return NotFound();
             }
+            int recordBranch = memberOpeningBalance.Member?.BranchID ?? memberOpeningBalance.Customer?.BranchID ?? 0;
+            if (recordBranch > 0 && !User.CanAccessBranch(recordBranch)) return Forbid();
 
             int ledgerId = memberOpeningBalance.LedgerID;
             _context.MemberOpeningBalances.Remove(memberOpeningBalance);
@@ -204,6 +240,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet("SyncAllLedgers")]
         public async Task<IActionResult> SyncAllLedgers()
         {
+            if (!User.IsHeadOfficeAdmin()) return Forbid();
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { message = lockError });
 

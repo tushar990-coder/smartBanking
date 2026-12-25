@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import SearchableSelect from './SearchableSelect';
 import { safeArray } from '../utils/apiCache';
+import api from '../utils/api';
 
 interface AccountGroup {
   groupID?: number;
@@ -68,11 +69,8 @@ export default function VoucherMappingMaster() {
   const fetchMappings = async () => {
     try {
       setLoading(true);
-      const response = await fetch(API_URL);
-      if (response.ok) {
-        const data = await response.json();
-        setMappings(safeArray<VoucherMapping>(data));
-      }
+      const response = await api.get(API_URL);
+      setMappings(safeArray<VoucherMapping>(response.data));
     } catch (err) {
       console.error('Failed to fetch voucher mappings:', err);
     } finally {
@@ -82,11 +80,8 @@ export default function VoucherMappingMaster() {
 
   const fetchLedgers = async () => {
     try {
-      const response = await fetch(LEDGER_API);
-      if (response.ok) {
-        const data = await response.json();
-        setLedgers(safeArray<Ledger>(data));
-      }
+      const response = await api.get(LEDGER_API);
+      setLedgers(safeArray<Ledger>(response.data));
     } catch (err) {
       console.error('Failed to fetch ledgers:', err);
     }
@@ -174,30 +169,25 @@ export default function VoucherMappingMaster() {
     try {
       setLoading(true);
       const url = isEditing && editingId ? `${API_URL}/${editingId}` : API_URL;
-      const method = isEditing && editingId ? 'PUT' : 'POST';
-
-      const response = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        await fetchMappings();
-        setMessage({
-          text: isEditing
-            ? `✅ '${formData.transactionType}' मॅपिंग यशस्वीरित्या अद्ययावत (Updated) झाले!`
-            : `✅ '${formData.transactionType}' मॅपिंग यशस्वीरित्या सेव्ह (Saved) झाले!`,
-          type: 'success'
-        });
-        handleCancelEdit();
+      if (isEditing && editingId) {
+        await api.put(url, payload);
       } else {
-        const errText = await response.text();
-        setMessage({ text: `त्रुटी आली: ${errText || 'मॅपिंग सेव्ह करता आले नाही.'}`, type: 'error' });
+        await api.post(url, payload);
       }
+
+      await fetchMappings();
+      setMessage({
+        text: isEditing
+          ? `✅ '${formData.transactionType}' मॅपिंग यशस्वीरित्या अद्ययावत (Updated) झाले!`
+          : `✅ '${formData.transactionType}' मॅपिंग यशस्वीरित्या सेव्ह (Saved) झाले!`,
+        type: 'success'
+      });
+      handleCancelEdit();
     } catch (err: any) {
       console.error(err);
-      setMessage({ text: 'नेटवर्क किंवा सर्व्हर त्रुटी आली.', type: 'error' });
+      const data = err?.response?.data;
+      const errText = typeof data === 'string' ? data : (data?.message || 'मॅपिंग सेव्ह करता आले नाही.');
+      setMessage({ text: `त्रुटी आली: ${errText}`, type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -207,17 +197,13 @@ export default function VoucherMappingMaster() {
     if (!window.confirm(`तुम्हाला खात्री आहे का की '${mapping.transactionType}' चे मॅपिंग डिलीट करायचे आहे?`)) return;
     try {
       setLoading(true);
-      const response = await fetch(`${API_URL}/${mapping.mappingID}`, { method: 'DELETE' });
-      if (response.ok) {
-        await fetchMappings();
-        if (editingId === mapping.mappingID) handleCancelEdit();
-        setMessage({ text: `🗑️ '${mapping.transactionType}' चे मॅपिंग यशस्वीरित्या हटवले.`, type: 'success' });
-      } else {
-        setMessage({ text: 'मॅपिंग हटवताना त्रुटी आली.', type: 'error' });
-      }
+      await api.delete(`${API_URL}/${mapping.mappingID}`);
+      await fetchMappings();
+      if (editingId === mapping.mappingID) handleCancelEdit();
+      setMessage({ text: `🗑️ '${mapping.transactionType}' चे मॅपिंग यशस्वीरित्या हटवले.`, type: 'success' });
     } catch (err) {
       console.error(err);
-      setMessage({ text: 'नेटवर्क त्रुटी आली.', type: 'error' });
+      setMessage({ text: 'मॅपिंग हटवताना त्रुटी आली.', type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -226,23 +212,15 @@ export default function VoucherMappingMaster() {
   const handleAutoSyncFromScheme = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`${API_URL}/AutoConfigure`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
+      const res = await api.post(`${API_URL}/AutoConfigure`);
+      await fetchMappings();
+      setMessage({ 
+        text: `⚡ ${res.data?.message || 'भाग भांडवल योजना व इतर लेजर्सनुसार सर्व व्हाउचर मॅपिंग्ज यशस्वीरित्या अपडेट करण्यात आली.'}`, 
+        type: 'success' 
       });
-      if (res.ok) {
-        const data = await res.json();
-        await fetchMappings();
-        setMessage({ 
-          text: `⚡ ${data.message || 'भाग भांडवल योजना व इतर लेजर्सनुसार सर्व व्हाउचर मॅपिंग्ज यशस्वीरित्या अपडेट करण्यात आली.'}`, 
-          type: 'success' 
-        });
-      } else {
-        setMessage({ text: 'मॅपिंग सिंक करताना सर्व्हर त्रुटी आली.', type: 'error' });
-      }
     } catch (err) {
       console.error(err);
-      setMessage({ text: 'नेटवर्क त्रुटी आली.', type: 'error' });
+      setMessage({ text: 'मॅपिंग सिंक करताना सर्व्हर त्रुटी आली.', type: 'error' });
     } finally {
       setLoading(false);
     }

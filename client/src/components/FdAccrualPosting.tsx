@@ -5,6 +5,7 @@ import { getCachedMasterData } from '../utils/apiCache';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { Calculator, Search, AlertCircle, CheckCircle2 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface PreviewItem {
   fdAccountID: number;
@@ -61,7 +62,7 @@ const FdAccrualPosting: React.FC = () => {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [loadingPosting, setLoadingPosting] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const [previewItems, setPreviewItems] = useState<PreviewItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -85,7 +86,7 @@ const FdAccrualPosting: React.FC = () => {
   const handleCalculatePreview = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setError('');
-    setSuccess('');
+    setSaveSuccessModal(null);
     setLoadingPreview(true);
     setPreviewItems([]);
 
@@ -142,7 +143,7 @@ const FdAccrualPosting: React.FC = () => {
     }
 
     setError('');
-    setSuccess('');
+    setSaveSuccessModal(null);
     setLoadingPosting(true);
 
     try {
@@ -159,7 +160,17 @@ const FdAccrualPosting: React.FC = () => {
       };
 
       const response = await axios.post(`${API_URL}/FdAccounts/PostSelectedInterest`, payload);
-      setSuccess(`✅ ${response.data.message} (व्हाउचर क्र: ${response.data.voucherNo})`);
+      const totalAmt = selected.reduce((sum, i) => sum + i.calculatedInterest, 0);
+      setSaveSuccessModal({
+        title: 'FD व्याज तरतूद यशस्वी!',
+        subtitle: response.data?.message || undefined,
+        details: [
+          ...(response.data?.voucherNo ? [{ label: 'व्हाउचर क्र.', value: String(response.data.voucherNo), mono: true }] : []),
+          { label: 'एकूण खाती', value: String(selected.length), mono: true },
+        ],
+        amountLabel: 'एकूण व्याज',
+        amountValue: `₹${totalAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       
       // Refresh list
       handleCalculatePreview();
@@ -215,13 +226,6 @@ const FdAccrualPosting: React.FC = () => {
           <div className="whitespace-pre-line">{error}</div>
         </div>
       )}
-      {success && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-3 py-2 rounded-sm text-xs flex items-center gap-2 font-bold">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <div className="whitespace-pre-line">{success}</div>
-        </div>
-      )}
-
       {/* Filter & Run Section Box matching MemberMaster Form Section */}
       <form onSubmit={handleCalculatePreview} className="bg-gray-50/80 p-2.5 rounded border border-gray-200 shadow-2xs">
         <div className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-2 pb-1 border-b border-gray-200 flex items-center justify-between">
@@ -510,6 +514,11 @@ const FdAccrualPosting: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

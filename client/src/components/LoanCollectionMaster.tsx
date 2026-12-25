@@ -7,7 +7,9 @@ import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { filterBankAccountLedgers, isBankAccountLedger, isCashLedgerOption } from '../utils/bankLedgerUtils';
 import LoanCollectionReceiptPrint from './LoanCollectionReceiptPrint';
 import AddLoanRecoveryExpenseModal from './common/AddLoanRecoveryExpenseModal';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { useAuth } from '../context/AuthContext';
+import { resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterData, markCustomer360Dirty } from '../utils/apiCache';
 import CbsDateInput from './common/CbsDateInput';
 
@@ -333,19 +335,20 @@ const isGoldLoanAccountObj = (acc: any): boolean => {
 };
 
 const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate }) => {
-    const { user } = useAuth();
+    const { user, globalBranchId } = useAuth();
     const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
     const isHOUser = user?.role === 'Admin' || user?.role === 'SuperAdmin' || user?.role === 'Super Admin' || user?.role === 'HeadOffice' || user?.role === 'HO_Manager';
 
-    const [selectedBranchId, setSelectedBranchId] = useState<number>(user?.branchID || 1);
+    const defaultLoanCollBranchId = resolveWriteBranchId(user, globalBranchId);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(defaultLoanCollBranchId);
     const [branches, setBranches] = useState<any[]>(() => {
         const cached = getCachedMasterData<any[]>('/api/Branches');
         if (Array.isArray(cached) && cached.length > 0) return cached;
         return [
             {
-                branchID: user?.branchID || 1,
+                branchID: defaultLoanCollBranchId,
                 branchName: user?.branchName || 'मुख्य शाखा (Main Branch)',
-                branchCode: (user?.branchID || 1) === 1 ? '001' : String(user?.branchID || 1).padStart(3, '0')
+                branchCode: defaultLoanCollBranchId === 1 ? '001' : String(defaultLoanCollBranchId).padStart(3, '0')
             }
         ];
     });
@@ -373,6 +376,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
     // Printing state
     const [lastSavedCollectionId, setLastSavedCollectionId] = useState<number | null>(null);
     const [printingCollectionId, setPrintingCollectionId] = useState<number | null>(null);
+    const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
     // Lien release on loan closure prompt state
     const [lienPromptData, setLienPromptData] = useState<LienReleasePrompt | null>(null);
@@ -835,7 +839,7 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
 
     const fetchNextReceiptNo = async (targetBranchId?: number, targetAccountId?: number) => {
         try {
-            const bId = targetBranchId || selectedBranchId || user?.branchID || 1;
+            const bId = resolveBranchIdOrFallback(user, targetBranchId || selectedBranchId, globalBranchId);
             const url = targetAccountId 
                 ? `/api/LoanCollections/next-receipt-no?branchId=${bId}&loanAccountId=${targetAccountId}`
                 : `/api/LoanCollections/next-receipt-no?branchId=${bId}`;
@@ -1099,8 +1103,13 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             };
             
             await axios.put(`/api/LoanCollections/${editingReceiptId}`, payload);
+            const updatedReceiptNo = String(original?.receiptNo || editData?.receiptNo || '');
             setEditingReceiptId(null);
-            alert("पावती यशस्वीरित्या अपडेट झाली!");
+            setSaveSuccessModal({
+                title: 'पावती अपडेट झाली!',
+                subtitle: 'पावती यशस्वीरित्या अपडेट झाली!',
+                details: updatedReceiptNo ? [{ label: 'पावती क्र.', value: updatedReceiptNo, mono: true }] : undefined,
+            });
             fetchTodaySummary();
             if (showReceiptsModal) fetchData();
         } catch (err: any) {
@@ -1116,7 +1125,10 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
         if (window.confirm("तुम्हाला ही पावती खरोखर डिलीट करायची आहे का? (Are you sure you want to delete this receipt?)")) {
             try {
                 await axios.delete(`/api/LoanCollections/${id}`);
-                alert("पावती यशस्वीरित्या डिलीट झाली!");
+                setSaveSuccessModal({
+                    title: 'पावती डिलीट झाली!',
+                    subtitle: 'पावती यशस्वीरित्या डिलीट झाली!',
+                });
                 fetchTodaySummary();
                 if (showReceiptsModal) fetchData();
                 await fetchAccounts();
@@ -2518,7 +2530,19 @@ const LoanCollectionMaster: React.FC<LoanCollectionMasterProps> = ({ onNavigate 
             }
 
             if (!hasLienPrompt && !hasGoldCustodyPrompt) {
-                alert('पावती यशस्वीरित्या जतन झाली!');
+                const savedReceiptNo = String(res.data?.receiptNo || formData.receiptNo || '');
+                const savedLoanAccNo = String(res.data?.settledLoanAccountNo || selectedAccount?.loanAccountNo || '');
+                const savedTotalAmt = Number(formData.totalAmountReceived || 0);
+                setSaveSuccessModal({
+                    title: 'पावती यशस्वीरित्या जतन झाली!',
+                    subtitle: 'कर्ज वसुली पावतीची नोंद पूर्ण झाली आहे.',
+                    details: [
+                        ...(savedReceiptNo ? [{ label: 'पावती क्र.', value: savedReceiptNo, mono: true }] : []),
+                        ...(savedLoanAccNo ? [{ label: 'कर्ज खाते क्र.', value: savedLoanAccNo, mono: true }] : []),
+                    ],
+                    amountLabel: savedTotalAmt > 0 ? 'एकूण जमा रक्कम' : undefined,
+                    amountValue: savedTotalAmt > 0 ? `₹${savedTotalAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+                });
             }
 
             // Reset form
@@ -2649,7 +2673,13 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
         setReleasingLien(true);
         try {
             const res = await axios.post(`/api/LoanCollaterals/ReleaseAllByLoan/${lienPromptData.loanAccountId}`);
-            alert(res.data?.message || 'तारण ठेवींवरील बोजा यशस्वीरित्या काढण्यात आला!');
+            setSaveSuccessModal({
+                title: 'बोजा मुक्त केला!',
+                subtitle: res.data?.message || 'तारण ठेवींवरील बोजा यशस्वीरित्या काढण्यात आला!',
+                details: lienPromptData.loanAccountNo
+                    ? [{ label: 'कर्ज खाते क्र.', value: lienPromptData.loanAccountNo, mono: true }]
+                    : undefined,
+            });
             setLienPromptData(null);
         } catch (err: any) {
             alert('बोजा मोकळा करण्यास अडचण आली: ' + (err.response?.data?.message || err.response?.data || err.message));
@@ -6032,6 +6062,11 @@ ${c.surchargeCollected > 0 ? `• सरचार्ज: ₹ ${c.surchargeCollec
                         await selectLoanAccountById(selectedAccount.loanAccountID);
                     }
                 }}
+            />
+
+            <OpeningBalanceSaveSuccessModal
+                data={saveSuccessModal}
+                onClose={() => setSaveSuccessModal(null)}
             />
         </div>
     );

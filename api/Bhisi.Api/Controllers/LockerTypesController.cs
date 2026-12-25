@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class LockerTypesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -24,6 +28,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetLockerTypes([FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.LockerTypes
                 .Include(t => t.DepositLiabilityLedger)
                 .Include(t => t.RentIncomeLedger)
@@ -31,9 +36,9 @@ namespace Bhisi.Api.Controllers
                 .Include(t => t.GstLiabilityLedger)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(t => t.BranchID == branchId.Value);
+                query = query.Where(t => t.BranchID == effBranch.Value);
             }
 
             var types = await query
@@ -81,6 +86,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर प्रकार सापडला नाही." });
             }
+            if (!User.CanAccessBranch(lockerType.BranchID)) return Forbid();
 
             return Ok(lockerType);
         }
@@ -94,6 +100,7 @@ namespace Bhisi.Api.Controllers
                 return BadRequest(new { message = "लॉकर प्रकाराचे नाव आवश्यक आहे." });
             }
 
+            lockerType.BranchID = User.ResolveRequiredBranchId(lockerType.BranchID);
             lockerType.CreatedAt = DateTime.Now;
             _context.LockerTypes.Add(lockerType);
             await _context.SaveChangesAsync();
@@ -115,6 +122,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर प्रकार सापडला नाही." });
             }
+            if (!User.CanAccessBranch(existing.BranchID)) return Forbid();
 
             existing.TypeCode = lockerType.TypeCode;
             existing.TypeName = lockerType.TypeName;
@@ -142,6 +150,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर प्रकार सापडला नाही." });
             }
+            if (!User.CanAccessBranch(lockerType.BranchID)) return Forbid();
 
             bool hasLockers = await _context.Lockers.AnyAsync(l => l.LockerTypeID == id);
             if (hasLockers)

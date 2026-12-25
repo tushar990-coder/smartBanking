@@ -47,6 +47,7 @@ namespace Bhisi.Api.Controllers
         {
             public int PigmyAccountId { get; set; }
             public int AgentId { get; set; }
+            public int? BranchId { get; set; }
             public DateTime CollectionDate { get; set; }
             public decimal CollectionAmount { get; set; }
         }
@@ -417,16 +418,44 @@ namespace Bhisi.Api.Controllers
 
                 var targetDate = dto.CollectionDate.Date;
                 var nextDate = targetDate.AddDays(1);
-                int branchId = account.BranchID > 0 ? account.BranchID : 1;
+                int homeBranchId = account.BranchID > 0 ? account.BranchID : 1;
+                int effAgentIdForBranch = dto.AgentId > 0 ? dto.AgentId : account.PigmyAgentID;
+                var agentForBranch = effAgentIdForBranch > 0
+                    ? await _context.PigmyAgents.AsNoTracking().FirstOrDefaultAsync(a => a.PigmyAgentID == effAgentIdForBranch)
+                    : null;
 
-                var dayEndClosed = await _context.BranchDayEndStatuses
-                    .AsNoTracking()
-                    .AnyAsync(b => b.BranchID == branchId && b.BusinessDate.Date == targetDate && b.IsDayClosed);
-                if (dayEndClosed)
+                int counterBranchId;
+                if (dto.BranchId.HasValue && dto.BranchId.Value > 0)
+                {
+                    counterBranchId = User?.Identity?.IsAuthenticated == true
+                        ? User.ResolveRequiredBranchId(dto.BranchId.Value)
+                        : dto.BranchId.Value;
+                }
+                else if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+                {
+                    counterBranchId = User.GetOperatingBranchId();
+                }
+                else if (agentForBranch?.BranchID.HasValue == true && agentForBranch.BranchID.Value > 0)
+                {
+                    counterBranchId = agentForBranch.BranchID.Value;
+                }
+                else
+                {
+                    counterBranchId = homeBranchId;
+                }
+
+                string? pigmyManualDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                    _context,
+                    new[] { counterBranchId, homeBranchId },
+                    targetDate,
+                    "पिग्मी वसुली");
+                if (pigmyManualDateErr != null)
                 {
                     await transaction.RollbackAsync();
-                    return BadRequest($"दिनांक {targetDate:dd/MM/yyyy} साठी दिवस समाप्ती (Day-End) पूर्ण झाली आहे. बंद तारखेवर नवीन पिग्मी वसुली नोंदवता येणार नाही.");
+                    return BadRequest(pigmyManualDateErr);
                 }
+
+                int branchId = counterBranchId;
 
                 bool isBankMode = Helpers.BankLedgerHelper.IsBankPaymentMode(dto.PaymentMode);
                 int validatedBankLedgerId = 0;
@@ -441,7 +470,7 @@ namespace Bhisi.Api.Controllers
                     validatedBankLedgerId = bankCheck.LedgerId;
                 }
 
-                var liabCheck = await ResolvePigmyLiabilityLedgerAsync(account, branchId);
+                var liabCheck = await ResolvePigmyLiabilityLedgerAsync(account, homeBranchId);
                 if (!liabCheck.Ok)
                 {
                     await transaction.RollbackAsync();
@@ -450,10 +479,10 @@ namespace Bhisi.Api.Controllers
 
                 var mapping = await _context.PigmyVoucherMappings
                     .AsNoTracking()
-                    .FirstOrDefaultAsync(m => m.BranchId == branchId && m.IsActive && m.DebitLedgerId > 0);
+                    .FirstOrDefaultAsync(m => m.BranchId == counterBranchId && m.IsActive && m.DebitLedgerId > 0);
                 int drLedgerId = isBankMode
                     ? validatedBankLedgerId
-                    : (mapping?.DebitLedgerId ?? await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, branchId, "PIGMY"));
+                    : (mapping?.DebitLedgerId ?? await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, counterBranchId, "PIGMY"));
 
                 int actorUserId = ResolveActorUserId();
                 int effAgentId = dto.AgentId > 0 ? dto.AgentId : account.PigmyAgentID;
@@ -498,34 +527,123 @@ namespace Bhisi.Api.Controllers
                     : "";
                 string custDisplay = string.IsNullOrWhiteSpace(custFullName) ? "" : $" ({custFullName})";
 
-                var voucher = new Voucher
+                bool isCrossBranchManual = counterBranchId != homeBranchId;
+                Voucher voucher;
+                if (!isCrossBranchManual)
                 {
-                    BranchID = branchId,
-                    VoucherNo = uniqueVoucherNo,
-                    VoucherDate = targetDate,
-                    VoucherType = "Receipt",
-                    Status = "Pending",
-                    TotalAmount = dto.CollectionAmount,
-                    Narration = $"पिग्मी वसुली (एकल मॅन्युअल नोंद) - खाते क्र. {account.AccountNo}{custDisplay}, पावती: {receiptNo}",
-                    CreatedBy = actorUserId,
-                    CreatedOn = DateTime.Now
-                };
-                voucher.VoucherDetails.Add(new VoucherDetail
+                    voucher = new Voucher
+                    {
+                        BranchID = counterBranchId,
+                        VoucherNo = uniqueVoucherNo,
+                        VoucherDate = targetDate,
+                        VoucherType = "Receipt",
+                        Status = "Pending",
+                        TotalAmount = dto.CollectionAmount,
+                        Narration = $"पिग्मी वसुली (एकल मॅन्युअल नोंद) - खाते क्र. {account.AccountNo}{custDisplay}, पावती: {receiptNo}",
+                        CreatedBy = actorUserId,
+                        CreatedOn = DateTime.Now
+                    };
+                    voucher.VoucherDetails.Add(new VoucherDetail
+                    {
+                        LedgerID = drLedgerId,
+                        CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
+                        DrCr = "Dr",
+                        Amount = dto.CollectionAmount
+                    });
+                    voucher.VoucherDetails.Add(new VoucherDetail
+                    {
+                        LedgerID = liabCheck.LedgerId,
+                        CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
+                        DrCr = "Cr",
+                        Amount = dto.CollectionAmount
+                    });
+                    _context.Vouchers.Add(voucher);
+                    await _context.SaveChangesAsync();
+                }
+                else
                 {
-                    LedgerID = drLedgerId,
-                    CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
-                    DrCr = "Dr",
-                    Amount = dto.CollectionAmount
-                });
-                voucher.VoucherDetails.Add(new VoucherDetail
-                {
-                    LedgerID = liabCheck.LedgerId,
-                    CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
-                    DrCr = "Cr",
-                    Amount = dto.CollectionAmount
-                });
-                _context.Vouchers.Add(voucher);
-                await _context.SaveChangesAsync();
+                    var (counterIbtLedgerId, homeIbtLedgerId) = await Helpers.IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(
+                        _context,
+                        counterBranchId,
+                        homeBranchId);
+
+                    voucher = new Voucher
+                    {
+                        BranchID = counterBranchId,
+                        VoucherNo = uniqueVoucherNo,
+                        VoucherDate = targetDate,
+                        VoucherType = "Receipt",
+                        Status = "Pending",
+                        TotalAmount = dto.CollectionAmount,
+                        IsIbtVoucher = true,
+                        TargetBranchID = homeBranchId,
+                        Narration = $"[IBT] पिग्मी वसुली (काऊंटर शाखा) - खाते क्र. {account.AccountNo}{custDisplay}, मूळ शाखा #{homeBranchId}, पावती: {receiptNo}",
+                        CreatedBy = actorUserId,
+                        CreatedOn = DateTime.Now
+                    };
+                    voucher.VoucherDetails.Add(new VoucherDetail
+                    {
+                        LedgerID = drLedgerId,
+                        CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
+                        DrCr = "Dr",
+                        Amount = dto.CollectionAmount
+                    });
+                    voucher.VoucherDetails.Add(new VoucherDetail
+                    {
+                        LedgerID = counterIbtLedgerId,
+                        CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
+                        DrCr = "Cr",
+                        Amount = dto.CollectionAmount
+                    });
+                    Helpers.VoucherBalanceHelper.EnsureBalanced(voucher);
+                    _context.Vouchers.Add(voucher);
+                    await _context.SaveChangesAsync();
+
+                    string homePrefix = $"JV-PG-IBT-{homeBranchId}-{targetDate:yyyyMMdd}-";
+                    int hSeq = await _context.Vouchers.CountAsync(v => v.BranchID == homeBranchId && v.VoucherNo.StartsWith(homePrefix)) + 1;
+                    string homeVoucherNo = $"{homePrefix}{hSeq:D4}";
+                    while (await _context.Vouchers.AnyAsync(v => v.VoucherNo == homeVoucherNo))
+                    {
+                        hSeq++;
+                        homeVoucherNo = $"{homePrefix}{hSeq:D4}";
+                    }
+
+                    var homeVoucher = new Voucher
+                    {
+                        BranchID = homeBranchId,
+                        VoucherNo = homeVoucherNo,
+                        VoucherDate = targetDate,
+                        VoucherType = "Journal",
+                        Status = "Pending",
+                        TotalAmount = dto.CollectionAmount,
+                        IsIbtVoucher = true,
+                        TargetBranchID = counterBranchId,
+                        RelatedVoucherID = voucher.VoucherID,
+                        Narration = $"[IBT] पिग्मी वसुली जमा (काऊंटर शाखा #{counterBranchId} कडून) - खाते क्र. {account.AccountNo}{custDisplay}, पावती: {receiptNo}",
+                        CreatedBy = actorUserId,
+                        CreatedOn = DateTime.Now
+                    };
+                    homeVoucher.VoucherDetails.Add(new VoucherDetail
+                    {
+                        LedgerID = homeIbtLedgerId,
+                        CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
+                        DrCr = "Dr",
+                        Amount = dto.CollectionAmount
+                    });
+                    homeVoucher.VoucherDetails.Add(new VoucherDetail
+                    {
+                        LedgerID = liabCheck.LedgerId,
+                        CustomerID = account.CustomerID > 0 ? account.CustomerID : null,
+                        DrCr = "Cr",
+                        Amount = dto.CollectionAmount
+                    });
+                    Helpers.VoucherBalanceHelper.EnsureBalanced(homeVoucher);
+                    _context.Vouchers.Add(homeVoucher);
+                    await _context.SaveChangesAsync();
+
+                    voucher.RelatedVoucherID = homeVoucher.VoucherID;
+                    _context.Entry(voucher).State = EntityState.Modified;
+                }
 
                 collection.VoucherId = voucher.VoucherID;
                 collection.IsVoucherGenerated = true;
@@ -709,6 +827,22 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("निवडलेला पिग्मी एजंट सापडले नाही.");
             }
+            if (User?.Identity?.IsAuthenticated == true && agent.BranchID.HasValue && agent.BranchID.Value > 0 && !User.CanAccessBranch(agent.BranchID.Value))
+            {
+                return Forbid();
+            }
+            int bulkManualBranchId = agent.BranchID.HasValue && agent.BranchID.Value > 0
+                ? agent.BranchID.Value
+                : (User?.Identity?.IsAuthenticated == true ? User.GetOperatingBranchId() : 1);
+            string? bulkManualDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                bulkManualBranchId > 0 ? bulkManualBranchId : 1,
+                request.CollectionDate,
+                "पिग्मी बल्क वसुली");
+            if (bulkManualDateErr != null)
+            {
+                return BadRequest(bulkManualDateErr);
+            }
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -766,15 +900,39 @@ namespace Bhisi.Api.Controllers
                     .OrderBy(g => g.Key)
                     .ToList();
 
+                int counterBranchId = (agent.BranchID.HasValue && agent.BranchID.Value > 0)
+                    ? agent.BranchID.Value
+                    : (User?.Identity?.IsAuthenticated == true ? User.GetOperatingBranchId() : 1);
+                if (counterBranchId <= 0) counterBranchId = 1;
+
+                var bulkCounterMapping = await _context.PigmyVoucherMappings
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(m => m.BranchId == counterBranchId && m.IsActive && m.DebitLedgerId > 0);
+                int counterDrLedgerId = isBankMode
+                    ? validatedBankLedgerId
+                    : (bulkCounterMapping?.DebitLedgerId ?? await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, counterBranchId, "PIGMY"));
+
                 foreach (var branchGroup in itemsByBranch)
                 {
-                    int branchId = branchGroup.Key;
-                    var mapping = await _context.PigmyVoucherMappings
-                        .AsNoTracking()
-                        .FirstOrDefaultAsync(m => m.BranchId == branchId && m.IsActive && m.DebitLedgerId > 0);
-                    int drLedgerId = isBankMode
-                        ? validatedBankLedgerId
-                        : (mapping?.DebitLedgerId ?? await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, branchId, "PIGMY"));
+                    int homeBranchId = branchGroup.Key;
+                    int branchId = homeBranchId;
+                    bool isCrossBranchBulk = homeBranchId != counterBranchId;
+
+                    if (isCrossBranchBulk)
+                    {
+                        string? homeBulkDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                            _context,
+                            homeBranchId,
+                            targetDate,
+                            "आंतर-शाखा पिग्मी बल्क वसुली");
+                        if (homeBulkDateErr != null)
+                        {
+                            await transaction.RollbackAsync();
+                            return BadRequest(homeBulkDateErr);
+                        }
+                    }
+
+                    int drLedgerId = counterDrLedgerId;
 
                     var crByLedger = new Dictionary<int, decimal>();
                     var schemeSummary = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
@@ -862,39 +1020,129 @@ namespace Bhisi.Api.Controllers
                         ? " [योजना: " + string.Join(", ", schemeSummary.Select(kv => $"{kv.Key} ₹{kv.Value:N0}")) + "]"
                         : string.Empty;
 
-                    var voucher = new Voucher
+                    Voucher voucher;
+                    if (!isCrossBranchBulk)
                     {
-                        BranchID = branchId,
-                        VoucherNo = uniqueBulkVoucherNo,
-                        VoucherDate = targetDate,
-                        VoucherType = "Receipt",
-                        Status = "Pending",
-                        TotalAmount = branchTotal,
-                        Narration = $"पिग्मी वसुली - दैनिक बल्क संकलन (एजंट: {agent.AgentName}, दिनांक: {targetDate:dd/MM/yyyy}) - एकूण {branchCollections.Count} खाती{schemeTag}",
-                        CreatedBy = actorUserId,
-                        CreatedOn = DateTime.Now
-                    };
-                    voucher.VoucherDetails.Add(new VoucherDetail
-                    {
-                        LedgerID = drLedgerId,
-                        DrCr = "Dr",
-                        Amount = branchTotal
-                    });
-                    foreach (var kv in crByLedger.OrderBy(k => k.Key))
-                    {
-                        if (kv.Value > 0m)
+                        voucher = new Voucher
                         {
-                            voucher.VoucherDetails.Add(new VoucherDetail
+                            BranchID = counterBranchId,
+                            VoucherNo = uniqueBulkVoucherNo,
+                            VoucherDate = targetDate,
+                            VoucherType = "Receipt",
+                            Status = "Pending",
+                            TotalAmount = branchTotal,
+                            Narration = $"पिग्मी वसुली - दैनिक बल्क संकलन (एजंट: {agent.AgentName}, दिनांक: {targetDate:dd/MM/yyyy}) - एकूण {branchCollections.Count} खाती{schemeTag}",
+                            CreatedBy = actorUserId,
+                            CreatedOn = DateTime.Now
+                        };
+                        voucher.VoucherDetails.Add(new VoucherDetail
+                        {
+                            LedgerID = drLedgerId,
+                            DrCr = "Dr",
+                            Amount = branchTotal
+                        });
+                        foreach (var kv in crByLedger.OrderBy(k => k.Key))
+                        {
+                            if (kv.Value > 0m)
                             {
-                                LedgerID = kv.Key,
-                                DrCr = "Cr",
-                                Amount = kv.Value
-                            });
+                                voucher.VoucherDetails.Add(new VoucherDetail
+                                {
+                                    LedgerID = kv.Key,
+                                    DrCr = "Cr",
+                                    Amount = kv.Value
+                                });
+                            }
                         }
-                    }
 
-                    _context.Vouchers.Add(voucher);
-                    await _context.SaveChangesAsync();
+                        _context.Vouchers.Add(voucher);
+                        await _context.SaveChangesAsync();
+                    }
+                    else
+                    {
+                        var (counterIbtLedgerId, homeIbtLedgerId) = await Helpers.IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(
+                            _context,
+                            counterBranchId,
+                            homeBranchId);
+
+                        voucher = new Voucher
+                        {
+                            BranchID = counterBranchId,
+                            VoucherNo = uniqueBulkVoucherNo,
+                            VoucherDate = targetDate,
+                            VoucherType = "Receipt",
+                            Status = "Pending",
+                            TotalAmount = branchTotal,
+                            IsIbtVoucher = true,
+                            TargetBranchID = homeBranchId,
+                            Narration = $"[IBT] पिग्मी बल्क वसुली (काऊंटर शाखा #{counterBranchId}, एजंट: {agent.AgentName}, मूळ शाखा #{homeBranchId}) - एकूण {branchCollections.Count} खाती{schemeTag}",
+                            CreatedBy = actorUserId,
+                            CreatedOn = DateTime.Now
+                        };
+                        voucher.VoucherDetails.Add(new VoucherDetail
+                        {
+                            LedgerID = drLedgerId,
+                            DrCr = "Dr",
+                            Amount = branchTotal
+                        });
+                        voucher.VoucherDetails.Add(new VoucherDetail
+                        {
+                            LedgerID = counterIbtLedgerId,
+                            DrCr = "Cr",
+                            Amount = branchTotal
+                        });
+                        Helpers.VoucherBalanceHelper.EnsureBalanced(voucher);
+                        _context.Vouchers.Add(voucher);
+                        await _context.SaveChangesAsync();
+
+                        string homeBulkPrefix = $"JV-PG-BULK-IBT-{homeBranchId}-{targetDate:yyyyMMdd}-AGT-{request.AgentId}-";
+                        int hbSeq = await _context.Vouchers.CountAsync(v => v.BranchID == homeBranchId && v.VoucherNo.StartsWith(homeBulkPrefix)) + 1;
+                        string homeBulkVchNo = $"{homeBulkPrefix}{hbSeq:D3}";
+                        while (await _context.Vouchers.AnyAsync(v => v.VoucherNo == homeBulkVchNo))
+                        {
+                            hbSeq++;
+                            homeBulkVchNo = $"{homeBulkPrefix}{hbSeq:D3}";
+                        }
+
+                        var homeBulkVoucher = new Voucher
+                        {
+                            BranchID = homeBranchId,
+                            VoucherNo = homeBulkVchNo,
+                            VoucherDate = targetDate,
+                            VoucherType = "Journal",
+                            Status = "Pending",
+                            TotalAmount = branchTotal,
+                            IsIbtVoucher = true,
+                            TargetBranchID = counterBranchId,
+                            RelatedVoucherID = voucher.VoucherID,
+                            Narration = $"[IBT] पिग्मी बल्क वसुली जमा (काऊंटर शाखा #{counterBranchId} कडून, एजंट: {agent.AgentName}) - एकूण {branchCollections.Count} खाती{schemeTag}",
+                            CreatedBy = actorUserId,
+                            CreatedOn = DateTime.Now
+                        };
+                        homeBulkVoucher.VoucherDetails.Add(new VoucherDetail
+                        {
+                            LedgerID = homeIbtLedgerId,
+                            DrCr = "Dr",
+                            Amount = branchTotal
+                        });
+                        foreach (var kv in crByLedger.OrderBy(k => k.Key))
+                        {
+                            if (kv.Value > 0m)
+                            {
+                                homeBulkVoucher.VoucherDetails.Add(new VoucherDetail
+                                {
+                                    LedgerID = kv.Key,
+                                    DrCr = "Cr",
+                                    Amount = kv.Value
+                                });
+                            }
+                        }
+                        Helpers.VoucherBalanceHelper.EnsureBalanced(homeBulkVoucher);
+                        _context.Vouchers.Add(homeBulkVoucher);
+                        await _context.SaveChangesAsync();
+
+                        voucher.RelatedVoucherID = homeBulkVoucher.VoucherID;
+                        _context.Entry(voucher).State = EntityState.Modified;
+                    }
 
                     int bulkRowSeq = 0;
                     foreach (var pair in branchCollections)
@@ -1087,6 +1335,10 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("निवडलेला पिग्मी एजंट सापडले नाही.");
             }
+            if (User?.Identity?.IsAuthenticated == true && agent.BranchID.HasValue && agent.BranchID.Value > 0 && !User.CanAccessBranch(agent.BranchID.Value))
+            {
+                return Forbid();
+            }
 
             // Duplicate Prevention: Scope per PigmyScheme so separate scheme sheets can be imported independently for the same agent & month
             var targetAccountIds = validEntries.Select(e => e.PigmyAccountId).Distinct().ToList();
@@ -1095,6 +1347,15 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.PigmyScheme)
                 .Where(a => targetAccountIds.Contains(a.PigmyAccountID))
                 .ToListAsync();
+
+            if (User?.Identity?.IsAuthenticated == true && !User.IsHeadOfficeAdmin())
+            {
+                var foreignAcc = targetAccountsList.FirstOrDefault(a => a.BranchID > 0 && !User.CanAccessBranch(a.BranchID));
+                if (foreignAcc != null)
+                {
+                    return Forbid();
+                }
+            }
 
             if (request.PigmySchemeId.HasValue && request.PigmySchemeId.Value > 0)
             {
@@ -1717,6 +1978,10 @@ namespace Bhisi.Api.Controllers
             var endDate = startDate.AddMonths(1);
 
             var agent = await _context.PigmyAgents.AsNoTracking().FirstOrDefaultAsync(a => a.PigmyAgentID == request.AgentId);
+            if (User?.Identity?.IsAuthenticated == true && agent?.BranchID.HasValue == true && agent.BranchID.Value > 0 && !User.CanAccessBranch(agent.BranchID.Value))
+            {
+                return Forbid();
+            }
 
             var colQuery = _context.PigmyCollections
                 .Include(c => c.PigmyAccount)

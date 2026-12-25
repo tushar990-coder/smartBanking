@@ -1,6 +1,45 @@
 import axios from 'axios';
 import { setupAxiosCacheAdapter } from './apiCache';
-import { getStoredAuthUser, clearStoredAuthSession } from './authStorage';
+import { getStoredAuthUser, getStoredBranchId, clearStoredAuthSession } from './authStorage';
+import { isHeadOfficeUser } from './branchAccess';
+
+export const isStandaloneReportTab = (): boolean => {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      (new URLSearchParams(window.location.search).get('standalone') === '1' ||
+        sessionStorage.getItem('cbs_standalone_report_tab') === '1')
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const resolveActiveRequestBranchId = (user: any): string | null => {
+  if (!user) return null;
+  if (isHeadOfficeUser(user)) {
+    const stored = getStoredBranchId();
+    if (stored && /^\d+$/.test(stored.trim()) && Number(stored.trim()) > 0) {
+      return stored.trim();
+    }
+  }
+  return user?.branchID ? String(user.branchID) : null;
+};
+
+export const handleHttpAuthStatus = (status: number, url: string, responseData?: any): void => {
+  if (status === 401) {
+    const isLoginRequest = (url || '').toLowerCase().includes('/auth/login');
+    if (!isLoginRequest && getStoredAuthUser()) {
+      if (isStandaloneReportTab()) {
+        return;
+      }
+      clearStoredAuthSession(false);
+      window.dispatchEvent(new CustomEvent('auth-unauthorized'));
+    }
+  } else if (status === 423) {
+    window.dispatchEvent(new CustomEvent('license-locked', { detail: responseData }));
+  }
+};
 
 export const getApiBaseUrl = (): string => {
   if (import.meta.env.VITE_API_BASE_URL) {
@@ -83,8 +122,9 @@ api.interceptors.request.use((config) => {
         if (user?.token) {
           config.headers.Authorization = `Bearer ${user.token}`;
         }
-        if (user?.branchID) {
-          config.headers['X-Branch-ID'] = user.branchID.toString();
+        const activeBranchId = resolveActiveRequestBranchId(user);
+        if (activeBranchId) {
+          config.headers['X-Branch-ID'] = activeBranchId;
         }
         if (user?.businessDate) {
           config.headers['X-Business-Date'] = String(user.businessDate).split('T')[0];
@@ -100,14 +140,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // Force instant logout across application
-      clearStoredAuthSession(false);
-      window.dispatchEvent(new CustomEvent('auth-unauthorized'));
-    }
-    if (error.response?.status === 423) {
-      // License Locked / Expired / Mismatch
-      window.dispatchEvent(new CustomEvent('license-locked', { detail: error.response.data }));
+    const status = error.response?.status;
+    if (status === 401 || status === 423) {
+      handleHttpAuthStatus(status, error.config?.url || '', error.response?.data);
     }
     return Promise.reject(error);
   }

@@ -289,6 +289,17 @@ namespace Bhisi.Api.Controllers
                     return BadRequest(new { message = $"निवडलेली तारीख बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) मोडत असल्याने या तारखेवर कर्ज वाटप करता येत नाही." });
                 }
 
+                string? disbGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    targetBranchId,
+                    disbursement.DisbursementDate,
+                    "कर्ज वाटप");
+                if (disbGuardErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = disbGuardErr });
+                }
+
                 // Enforce Stage 2 Sanction Gate before first disbursement of a LoanApplication
                 if (existingLoanAcc == null && app != null)
                 {
@@ -939,6 +950,31 @@ namespace Bhisi.Api.Controllers
                     ? $"Loan Disbursed to {borrowerName} (Loan A/C: {loanAccFetched?.LoanAccountNo}) | Saving Transfer to A/C: {savingTransferTarget.SavingAccount.AccountNo} ({savingTransferTarget.SavingHolderFullName})"
                     : $"Loan Disbursed to {borrowerName} (Loan A/C: {loanAccFetched?.LoanAccountNo})";
 
+                int savingTargetBranchId = (isSavingTransfer && savingTransferTarget != null && savingTransferTarget.SavingAccount.BranchID > 0)
+                    ? savingTransferTarget.SavingAccount.BranchID
+                    : targetBranchId;
+                bool isCrossBranchSavingTransfer = isSavingTransfer && savingTransferTarget != null && disbursement.NetAmountPaid > 0m && savingTargetBranchId != targetBranchId;
+
+                int loanIbtLedgerId = 0;
+                int savingIbtLedgerId = 0;
+                if (isCrossBranchSavingTransfer)
+                {
+                    string? savBranchDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                        _context,
+                        savingTargetBranchId,
+                        disbursement.DisbursementDate,
+                        "आंतर-शाखा कर्ज बचत वर्ग");
+                    if (savBranchDateErr != null)
+                    {
+                        await transaction.RollbackAsync();
+                        return BadRequest(new { message = savBranchDateErr });
+                    }
+                    (loanIbtLedgerId, savingIbtLedgerId) = await Helpers.IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(
+                        _context,
+                        targetBranchId,
+                        savingTargetBranchId);
+                }
+
                 var voucher = new Voucher
                 {
                     BranchID = targetBranchId,
@@ -947,6 +983,8 @@ namespace Bhisi.Api.Controllers
                     VoucherType = voucherType,
                     Narration = voucherNarration,
                     TotalAmount = disbursement.DisbursementAmount,
+                    IsIbtVoucher = isCrossBranchSavingTransfer,
+                    TargetBranchID = isCrossBranchSavingTransfer ? savingTargetBranchId : null,
                     CreatedBy = postUserId > 0 ? postUserId : 1,
                     CreatedOn = DateTime.Now,
                     Status = vStatus,
@@ -985,11 +1023,11 @@ namespace Bhisi.Api.Controllers
                     _context.VoucherDetails.Add(new VoucherDetail
                     {
                         VoucherID = voucher.VoucherID,
-                        LedgerID = cashLedgerId,
+                        LedgerID = isCrossBranchSavingTransfer ? loanIbtLedgerId : cashLedgerId,
                         DrCr = "Cr",
                         Amount = disbursement.NetAmountPaid,
-                        CustomerID = payoutCustomerId,
-                        MemberID = payoutMemberId
+                        CustomerID = isCrossBranchSavingTransfer ? borrowerCustomerId : payoutCustomerId,
+                        MemberID = isCrossBranchSavingTransfer ? borrowerMemberId : payoutMemberId
                     });
                 }
 
@@ -1016,6 +1054,65 @@ namespace Bhisi.Api.Controllers
                 await _context.SaveChangesAsync();
 
                 await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, voucher.VoucherID, voucher.VoucherNo);
+
+                if (isCrossBranchSavingTransfer && savingTransferTarget != null)
+                {
+                    var savBranch = await _context.Branches.FindAsync(savingTargetBranchId);
+                    string savBranchCode = savBranch?.BranchCode ?? savingTargetBranchId.ToString("D2");
+                    int savCount = await Helpers.VoucherNumberHelper.NextSequenceAsync(_context, $"{savBranchCode}-JV-{fy}-", 5);
+                    string savVoucherNo = $"{savBranchCode}-JV-{fy}-{savCount:D5}";
+                    while (await _context.Vouchers.AnyAsync(v => v.VoucherNo == savVoucherNo))
+                    {
+                        savCount++;
+                        savVoucherNo = $"{savBranchCode}-JV-{fy}-{savCount:D5}";
+                    }
+
+                    var savingIbtVoucher = new Voucher
+                    {
+                        BranchID = savingTargetBranchId,
+                        VoucherNo = savVoucherNo,
+                        VoucherDate = disbursement.DisbursementDate,
+                        VoucherType = "Journal",
+                        Narration = $"[IBT] कर्ज वाटप बचत वर्ग (शाखा #{targetBranchId} कडून) - कर्ज क्र. {loanAccFetched?.LoanAccountNo} -> बचत खाते क्र. {savingTransferTarget.SavingAccount.AccountNo} ({savingTransferTarget.SavingHolderFullName})",
+                        TotalAmount = disbursement.NetAmountPaid,
+                        IsIbtVoucher = true,
+                        TargetBranchID = targetBranchId,
+                        RelatedVoucherID = voucher.VoucherID,
+                        CreatedBy = postUserId > 0 ? postUserId : 1,
+                        CreatedOn = DateTime.Now,
+                        Status = vStatus,
+                        ApprovedBy = approvedBy,
+                        ApprovedOn = approvedOn,
+                        VoucherDetails = new List<VoucherDetail>
+                        {
+                            new VoucherDetail
+                            {
+                                LedgerID = savingIbtLedgerId,
+                                DrCr = "Dr",
+                                Amount = disbursement.NetAmountPaid,
+                                CustomerID = savingTransferTarget.SavingHolderCustomerId,
+                                MemberID = savingTransferTarget.SavingHolderMemberId
+                            },
+                            new VoucherDetail
+                            {
+                                LedgerID = savingTransferTarget.SavingLiabilityLedgerId,
+                                DrCr = "Cr",
+                                Amount = disbursement.NetAmountPaid,
+                                CustomerID = savingTransferTarget.SavingHolderCustomerId,
+                                MemberID = savingTransferTarget.SavingHolderMemberId
+                            }
+                        }
+                    };
+
+                    _context.Vouchers.Add(savingIbtVoucher);
+                    await _context.SaveChangesAsync();
+
+                    voucher.RelatedVoucherID = savingIbtVoucher.VoucherID;
+                    _context.Entry(voucher).State = EntityState.Modified;
+                    await _context.SaveChangesAsync();
+
+                    await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, savingIbtVoucher.VoucherID, savingIbtVoucher.VoucherNo);
+                }
                 // Auto-allocate shares in Share Module for ANY ShareDeduction > 0 with Zero GL Drift:
                 // Credits exact ShareDeduction to ShareAccount.TotalShareAmount & ShareTransaction.Amount,
                 // and issues a ShareCertificate ONLY when whole shares (numShares > 0) are formed.
@@ -1250,6 +1347,25 @@ namespace Bhisi.Api.Controllers
 
                 // Ensure Date uses Unspecified Kind so SQLite saves it exactly as YYYY-MM-DD 00:00:00
                 var cleanDate = DateTime.SpecifyKind(disbursement.DisbursementDate.Date, DateTimeKind.Unspecified);
+
+                string? putDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    currentDisbBranchId,
+                    existingDisbursement.DisbursementDate,
+                    "कर्ज वाटप सुधारणा");
+                if (putDateErr == null && existingDisbursement.DisbursementDate.Date != cleanDate.Date)
+                {
+                    putDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                        _context,
+                        currentDisbBranchId,
+                        cleanDate,
+                        "कर्ज वाटप सुधारणा");
+                }
+                if (putDateErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = putDateErr });
+                }
                 
                 // Validate total limit on update (supporting both Revolving Limit & Term Loan Multi-Tranche)
                 var putAccMeta = await _context.LoanAccounts
@@ -1665,6 +1781,17 @@ namespace Bhisi.Api.Controllers
                 {
                     await transaction.RollbackAsync();
                     return StatusCode(StatusCodes.Status403Forbidden, new { message = "सुरक्षा उल्लंघन: तुम्हाला इतर शाखेचे कर्ज वितरण डिलीट करण्याचा अधिकार नाही." });
+                }
+
+                string? delDateErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    currentDisbBranchId,
+                    disbursement.DisbursementDate,
+                    "कर्ज वाटप डिलीट करणे");
+                if (delDateErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = delDateErr });
                 }
 
                 await Helpers.LoanDisbursementReversalHelper.ReverseAndDeleteDisbursementAsync(

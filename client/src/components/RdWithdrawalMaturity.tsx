@@ -5,6 +5,26 @@ import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import {
+  Landmark,
+  Building2,
+  RefreshCw,
+  CheckCircle,
+  Clock,
+  RotateCcw,
+  Save,
+  PlusCircle,
+  BookOpen,
+  ShieldCheck,
+  ArrowLeft,
+  Trash2,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  X,
+  Layers
+} from 'lucide-react';
 
 interface RdAccount {
   rdAccountID: number;
@@ -147,13 +167,14 @@ export default function RdWithdrawalMaturity({
   const [activeSubTab, setActiveSubTab] = useState<'matured' | 'premature' | 'renew'>('matured');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   // Editable Payout & Interest/Penalty two-way sync state
   const [payoutInputStr, setPayoutInputStr] = useState<string>('');
   const [netAdjustmentInputStr, setNetAdjustmentInputStr] = useState<string>('');
   const [isPayoutManuallyEdited, setIsPayoutManuallyEdited] = useState<boolean>(false);
   const [closureRemarks, setClosureRemarks] = useState<string>('');
-  const [showVoucherPreview, setShowVoucherPreview] = useState<boolean>(false);
+  const [showVoucherPreview, setShowVoucherPreview] = useState<boolean>(true);
 
   const isTermCompletedForAccount = (acc: RdAccount | null, refDateStr: string): boolean => {
     if (!acc) return false;
@@ -717,23 +738,51 @@ export default function RdWithdrawalMaturity({
 
       if (activeSubTab === 'matured') {
         const res = await axios.post(`/api/RdAccounts/${selectedAcc.rdAccountID}/MaturedClose?${qParams.toString()}`);
-        setMessage(
+        const msg =
           typeof res.data === 'string'
             ? res.data
-            : res.data?.message || `आरडी मुदतपूर्ती खाते यशस्वीरित्या बंद करण्यात आले! अंतिम परतावा: ₹${formatINR(finalAmtRounded)}`
-        );
+            : res.data?.message || 'आरडी मुदतपूर्ती खाते यशस्वीरित्या बंद करण्यात आले!';
+        setMessage('');
+        setSaveSuccessModal({
+          title: 'आरडी मुदतपूर्ती खाते बंद केले!',
+          subtitle: msg,
+          details: [
+            ...(selectedAcc.customerName || selectedAcc.memberName ? [{ label: 'खातेदार', value: String(selectedAcc.customerName || selectedAcc.memberName) }] : []),
+            { label: 'खाते क्र.', value: String(selectedAcc.accountNo), mono: true },
+            { label: 'माध्यम', value: paymentMode },
+          ],
+          amountLabel: 'अंतिम परतावा',
+          amountValue: `₹${formatINR(finalAmtRounded)}`,
+        });
       } else if (activeSubTab === 'premature') {
         const res = await axios.post(`/api/RdAccounts/${selectedAcc.rdAccountID}/PrematureClose?${qParams.toString()}`);
-        setMessage(
-          res.data?.message || `मुदतपूर्व खाते यशस्वीरित्या बंद करण्यात आले! अंतिम परतावा: ₹${formatINR(finalAmtRounded)}`
-        );
+        setMessage('');
+        setSaveSuccessModal({
+          title: 'आरडी मुदतपूर्व बंद यशस्वी!',
+          subtitle: res.data?.message || 'आरडी मुदतपूर्व खाते यशस्वीरित्या बंद करण्यात आले!',
+          details: [
+            ...(selectedAcc.customerName || selectedAcc.memberName ? [{ label: 'खातेदार', value: String(selectedAcc.customerName || selectedAcc.memberName) }] : []),
+            { label: 'खाते क्र.', value: String(selectedAcc.accountNo), mono: true },
+            { label: 'माध्यम', value: paymentMode },
+          ],
+          amountLabel: 'अंतिम परतावा',
+          amountValue: `₹${formatINR(finalAmtRounded)}`,
+        });
       } else if (activeSubTab === 'renew') {
         qParams.set('targetSchemeId', targetFdSchemeId);
         const res = await axios.post(`/api/RdAccounts/${selectedAcc.rdAccountID}/Renew?${qParams.toString()}`);
         const newFdNo = res.data?.fdAccountNo || res.data?.FdAccountNo || '';
-        setMessage(
-          `नूतनीकरण यशस्वी! नवीन एफडी खाते क्रमांक: ${newFdNo} (वर्ग रक्कम: ₹${formatINR(finalAmtRounded)})`
-        );
+        setMessage('');
+        setSaveSuccessModal({
+          title: 'आरडी नूतनीकरण (FD वर्ग) यशस्वी!',
+          details: [
+            ...(selectedAcc.customerName || selectedAcc.memberName ? [{ label: 'खातेदार', value: String(selectedAcc.customerName || selectedAcc.memberName) }] : []),
+            { label: 'जुने आरडी क्र.', value: String(selectedAcc.accountNo), mono: true },
+            ...(newFdNo ? [{ label: 'नवीन FD क्र.', value: String(newFdNo), mono: true }] : []),
+          ],
+          amountLabel: 'वर्ग रक्कम',
+          amountValue: `₹${formatINR(finalAmtRounded)}`,
+        });
       }
 
       setSelectedAccId('');
@@ -759,9 +808,36 @@ export default function RdWithdrawalMaturity({
     }
   };
 
-  const labelClass = 'block text-xs font-bold text-gray-700 mb-1';
-  const inputClass =
-    'w-full text-xs border border-gray-300 rounded-sm px-2 py-1 focus:outline-none focus:border-primary bg-white text-gray-900';
+  const ctrlClass =
+    'w-full h-8 text-xs border border-gray-300 rounded-sm px-2 bg-white text-slate-900 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 disabled:bg-slate-100 disabled:text-slate-600';
+  const segBase =
+    'flex-1 h-8 px-2.5 text-xs font-bold border-y border-r first:border-l first:rounded-l-sm last:rounded-r-sm flex items-center justify-center gap-1.5 cursor-pointer transition-colors select-none disabled:cursor-not-allowed';
+  const segOn = 'bg-primary text-white border-primary shadow-2xs';
+  const segOff = 'bg-white text-slate-700 border-gray-300 hover:bg-slate-50';
+
+  const formatDateDisp = (d?: string) => {
+    if (!d) return '-';
+    const dt = new Date(d);
+    if (isNaN(dt.getTime())) return d;
+    return dt.toLocaleDateString('en-GB');
+  };
+
+  const handleResetForm = () => {
+    setSelectedAccId('');
+    setSelectedAcc(null);
+    setAccruedInterest(0);
+    setTargetFdSchemeId('');
+    setPaymentMode('Cash');
+    setBankLedgerId(0);
+    setSavingAccountId(0);
+    setCustomerSavingAccounts([]);
+    setPayoutInputStr('');
+    setNetAdjustmentInputStr('');
+    setIsPayoutManuallyEdited(false);
+    setClosureRemarks('');
+    setMessage('');
+    setActiveSubTab('matured');
+  };
 
   const resolveSettlementCreditLedgerLabel = (): string => {
     if (activeSubTab === 'renew') {
@@ -778,732 +854,991 @@ export default function RdWithdrawalMaturity({
     return 'रोख खाते (Cash in Hand GL)';
   };
 
-  const renderPayoutDestinationSection = () => (
-    <div className="space-y-2.5 p-3 bg-slate-50 border border-slate-200 rounded-sm">
-      <div>
-        <label className={labelClass}>
-          पेमेंट पद्धत (Payout Mode) <span className="text-red-500">*</span>
-        </label>
-        <select
-          value={paymentMode}
-          onChange={(e) => setPaymentMode(e.target.value as 'Cash' | 'Bank' | 'Transfer')}
-          className={inputClass}
-          disabled={isPassingMode}
-          required
-        >
-          <option value="Cash">💵 रोख परतावा (Cash Payout)</option>
-          <option value="Bank">🏦 बँक ट्रान्सफर (Bank Account)</option>
-          <option value="Transfer">💳 बचत खात्यात वर्ग (Transfer to Saving Account)</option>
-        </select>
-      </div>
+  const rdLiabilityName = selectedAcc?.rdLiabilityLedgerName || '१३ मेंबर आरडी ठेव';
+  const intPayableName = selectedAcc?.interestPayableLedgerName || '२३ देणे सभासद ठेव व्याज';
+  const intExpenseName = selectedAcc?.interestExpenseLedgerName || '१३४ आरडी ठेवीवरील व्याज';
+  const penaltyLedgerName = selectedAcc?.penaltyIncomeLedgerName || '४६ आरडी दंड आकारणी';
 
-      {paymentMode === 'Cash' && (
-        <CashLedgerReflectBadge
-          branchId={selectedAcc?.branchID}
-          transactionType="Withdrawal"
-          customTitle="रोख परतावा खाते (Cash Payout Ledger)"
-        />
-      )}
-
-      {paymentMode === 'Bank' && (
-        <BankLedgerSelect
-          value={bankLedgerId}
-          onChange={(id) => setBankLedgerId(id)}
-          disabled={isPassingMode}
-          required
-          showCountBadge
-        />
-      )}
-
-      {paymentMode === 'Transfer' && (
-        <div className="space-y-1.5">
-          <label className={labelClass}>
-            जमा करावयाचे बचत खाते निवडा (Target Saving Account) <span className="text-red-500">*</span>
-          </label>
-          <select
-            value={savingAccountId || ''}
-            onChange={(e) => setSavingAccountId(Number(e.target.value) || 0)}
-            className={inputClass}
-            disabled={isPassingMode || loadingSavingAccounts}
-            required
-          >
-            <option value="">
-              {loadingSavingAccounts ? 'बचत खाती लोड होत आहेत...' : '--- बचत खाते निवडा ---'}
-            </option>
-            {customerSavingAccounts.map((sb: any) => (
-              <option key={sb.savingAccountID} value={sb.savingAccountID}>
-                {sb.accountNo || sb.accountNumber} ({sb.schemeName || 'बचत खाते'}) — शिल्लक: ₹
-                {Number(sb.currentBalance ?? sb.balance ?? 0).toLocaleString('en-IN', {
-                  minimumFractionDigits: 2,
-                })}
-              </option>
-            ))}
-          </select>
-          {!loadingSavingAccounts && customerSavingAccounts.length === 0 && (
-            <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-300 rounded-sm px-2.5 py-1.5 font-medium">
-              ⚠️ या ग्राहकाचे कोणतेही सक्रिय बचत खाते आढळले नाही. कृपया रोख किंवा बँक पेमेंट पद्धत निवडा, अथवा प्रथम बचत खाते उघडा.
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-
-  const renderEditableSettlementPanel = () => {
-    if (!selectedAcc) return null;
-
-    const rdLiabilityName = selectedAcc.rdLiabilityLedgerName || '१३ मेंबर आरडी ठेव';
-    const intPayableName = selectedAcc.interestPayableLedgerName || '२३ देणे सभासद ठेव व्याज';
-    const intExpenseName = selectedAcc.interestExpenseLedgerName || '१३४ आरडी ठेवीवरील व्याज';
-    const penaltyLedgerName = selectedAcc.penaltyIncomeLedgerName || '४६ आरडी दंड आकारणी';
-    const payoutTitle =
-      activeSubTab === 'renew'
-        ? 'अंतिम नूतनीकरण वर्ग रक्कम (Editable Renewal Amount ₹)'
-        : 'अंतिम देय परतावा रक्कम (Editable Net Payout ₹)';
-
-    return (
-      <div className="bg-emerald-50/50 border border-emerald-200 rounded-sm p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 pb-2">
-          <div>
-            <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-              <span>💰 परतावा हिशोब व संपादन पॅनेल (Settlement & Editable Payout)</span>
-              {liveSettlement.isCustom && !isPassingMode && (
-                <span className="text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded">
-                  ✏️ संपादित (मूळ हिशोब: ₹{formatINR(liveSettlement.calculatedPayout)})
-                </span>
-              )}
-            </h3>
-            {activeSubTab === 'premature' && !isPassingMode && (
-              <p className="text-[11px] text-slate-600 mt-0.5">
-                कालावधी: <strong>{formulaCalculation.prematureMonths} महिने</strong> | लागू व्याजदर:{' '}
-                <strong>{formulaCalculation.prematureRate}%</strong> ({selectedAcc.interestRate}% -{' '}
-                {formulaCalculation.penaltyRate}% दंड) | सूत्रानुसार व्याज:{' '}
-                <strong>₹{formatINR(formulaCalculation.recalcPrematureInt)}</strong>
-              </p>
-            )}
-          </div>
-
-          {!isPassingMode && (
-            <button
-              type="button"
-              onClick={handleResetToDefaultCalculation}
-              className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 font-bold rounded-sm text-[11px] border border-slate-300 shadow-sm transition"
-              title="सूत्रानुसार मूळ परतावा रक्कम पूर्ववत करा"
-            >
-              🔄 मूळ हिशोब पूर्ववत करा (Reset)
-            </button>
-          )}
-        </div>
-
-        {/* Summary breakdown cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200">
-            <span className="block text-[11px] text-slate-500">१. एकूण जमा मुद्दल (Principal)</span>
-            <span className="text-sm font-bold text-[#9A3412]">₹ {formatINR(liveSettlement.principal)}</span>
-          </div>
-
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200">
-            <span className="block text-[11px] text-slate-500">२. पूर्वी तरतूद व्याज (Accrued GL)</span>
-            <span className="text-sm font-bold text-teal-700">
-              ₹ {formatINR(liveSettlement.provisionedInterest)}
-            </span>
-          </div>
-
-          <div className="bg-white p-2.5 rounded-sm border border-slate-200">
-            <span className="block text-[11px] text-slate-500">
-              {liveSettlement.principalPenalty > 0
-                ? '३. मुद्दलातून दंड वजावट (Penalty)'
-                : '३. प्रत्यक्ष देय व्याज (Payable Interest)'}
-            </span>
-            {liveSettlement.principalPenalty > 0 ? (
-              <span className="text-sm font-bold text-red-600">
-                - ₹ {formatINR(liveSettlement.principalPenalty)}
-              </span>
-            ) : (
-              <span className="text-sm font-bold text-emerald-700">
-                + ₹ {formatINR(liveSettlement.effectiveInterest)}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Two-way synced editable inputs */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              निव्वळ देय व्याज (+) / दंड वजावट (-) (₹)
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                inputMode="text"
-                value={netAdjustmentInputStr}
-                onChange={(e) => handleNetAdjustmentInputChange(e.target.value)}
-                disabled={isPassingMode}
-                placeholder="उदा. 500 किंवा -150"
-                className="w-full text-sm font-bold border border-slate-300 rounded-sm px-2.5 py-1.5 focus:outline-none focus:border-primary bg-white text-slate-900"
-              />
-            </div>
-            <p className="text-[10.5px] text-slate-500 mt-1">
-              धन (+) रक्कम = देय व्याज; उणे (-) रक्कम = मुद्दलातून दंड कपात.
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-emerald-900 mb-1">
-              {payoutTitle} <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-sm font-black text-emerald-700">
-                ₹
-              </span>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={payoutInputStr}
-                onChange={(e) => handlePayoutInputChange(e.target.value)}
-                disabled={isPassingMode}
-                required
-                placeholder="परतावा रक्कम टाका..."
-                className="w-full text-base font-black border-2 border-emerald-500 rounded-sm pl-7 pr-2.5 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-300 bg-white text-emerald-800 shadow-sm"
-              />
-            </div>
-            <p className="text-[10.5px] text-emerald-800 mt-1 font-medium">
-              मराठी (०-९) व इंग्रजी (0-9) दोन्ही अंकास सपोर्ट; गरजेनुसार रक्कम संपादित करा.
-            </p>
-          </div>
-        </div>
-
-        {/* Accounting adjustment pills */}
-        {(liveSettlement.extraExpenseDebit > 0 ||
-          liveSettlement.clawbackExpenseCredit > 0 ||
-          liveSettlement.principalPenalty > 0) && (
-          <div className="flex flex-wrap gap-2 text-[11px] pt-1">
-            {liveSettlement.payableDebit > 0 && (
-              <span className="bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 rounded font-medium">
-                देणे व्याज तरतूद नावे (Dr): ₹{formatINR(liveSettlement.payableDebit)}
-              </span>
-            )}
-            {liveSettlement.extraExpenseDebit > 0 && (
-              <span className="bg-amber-50 text-[#7C2418] border border-amber-200 px-2 py-0.5 rounded font-medium">
-                अतिरिक्त व्याज खर्च नावे (Dr): ₹{formatINR(liveSettlement.extraExpenseDebit)}
-              </span>
-            )}
-            {liveSettlement.clawbackExpenseCredit > 0 && (
-              <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded font-medium">
-                जास्तीची व्याज तरतूद परत जमा (Cr Clawback): ₹{formatINR(liveSettlement.clawbackExpenseCredit)}
-              </span>
-            )}
-            {liveSettlement.principalPenalty > 0 && (
-              <span className="bg-rose-50 text-rose-800 border border-rose-200 px-2 py-0.5 rounded font-medium">
-                आरडी दंड उत्पन्न जमा (Cr Penalty): ₹{formatINR(liveSettlement.principalPenalty)}
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Optional Audit Remarks when edited */}
-        {!isPassingMode && (
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 mb-1">
-              शेरा / टीप (Remarks - ऐच्छिक)
-            </label>
-            <input
-              type="text"
-              value={closureRemarks}
-              onChange={(e) => setClosureRemarks(e.target.value)}
-              placeholder="परतावा रकमेत बदल केल्यास कारण / शेरा येथे लिहा..."
-              className={inputClass}
-            />
-          </div>
-        )}
-
-        {/* Collapsible Accounting Voucher Preview */}
-        <div className="pt-1 border-t border-emerald-200/80">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setShowVoucherPreview((prev) => !prev)}
-              className="text-[11px] font-bold text-primary hover:underline flex items-center gap-1"
-            >
-              <span>{showVoucherPreview ? '▾' : '▸'} लेखा व्हाउचर नोंदी प्रिव्ह्यू पहा (Accounting Voucher Preview)</span>
-            </button>
-            <span
-              className={`text-[10.5px] font-bold px-2 py-0.5 rounded ${
-                liveSettlement.isBalanced
-                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                  : 'bg-red-100 text-red-700 border border-red-300'
-              }`}
-            >
-              {liveSettlement.isBalanced
-                ? `✓ संतुलित (Dr = Cr = ₹${formatINR(liveSettlement.totalDr)})`
-                : '⚠️ असंतुलित रक्कम'}
-            </span>
-          </div>
-
-          {showVoucherPreview && (
-            <div className="mt-2 bg-white border border-slate-200 rounded-sm overflow-hidden">
-              <table className="w-full text-[11px] leading-tight border-collapse">
-                <thead className="bg-[#5A1A14] text-amber-50 border-b border-amber-400/30">
-                  <tr>
-                    <th className="text-left px-2.5 py-1.5 whitespace-nowrap">लेजर खाते (GL Account)</th>
-                    <th className="text-center px-2 py-1.5 w-16 whitespace-nowrap">प्रकार</th>
-                    <th className="text-right px-2.5 py-1.5 w-28 whitespace-nowrap">नावे (Dr ₹)</th>
-                    <th className="text-right px-2.5 py-1.5 w-28 whitespace-nowrap">जमा (Cr ₹)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-amber-100">
-                  {liveSettlement.principal > 0 && (
-                    <tr>
-                      <td className="px-2.5 py-1 font-medium text-slate-800 align-middle">
-                        {rdLiabilityName} <span className="text-slate-400">(मुद्दल निर्लेखन)</span>
-                      </td>
-                      <td className="px-2 py-1 text-center font-bold text-rose-700 align-middle">Dr</td>
-                      <td className="px-2.5 py-1 text-right font-semibold align-middle">{formatINR(liveSettlement.principal)}</td>
-                      <td className="px-2.5 py-1 text-right text-slate-400 align-middle">-</td>
-                    </tr>
-                  )}
-                  {liveSettlement.payableDebit > 0 && (
-                    <tr>
-                      <td className="px-2.5 py-1 font-medium text-slate-800 align-middle">
-                        {intPayableName} <span className="text-slate-400">(तरतूद निर्लेखन)</span>
-                      </td>
-                      <td className="px-2 py-1 text-center font-bold text-rose-700 align-middle">Dr</td>
-                      <td className="px-2.5 py-1 text-right font-semibold align-middle">{formatINR(liveSettlement.payableDebit)}</td>
-                      <td className="px-2.5 py-1 text-right text-slate-400 align-middle">-</td>
-                    </tr>
-                  )}
-                  {liveSettlement.extraExpenseDebit > 0 && (
-                    <tr>
-                      <td className="px-2.5 py-1 font-medium text-slate-800 align-middle">
-                        {intExpenseName} <span className="text-slate-400">(चालू व्याज खर्च)</span>
-                      </td>
-                      <td className="px-2 py-1 text-center font-bold text-rose-700 align-middle">Dr</td>
-                      <td className="px-2.5 py-1 text-right font-semibold align-middle">
-                        {formatINR(liveSettlement.extraExpenseDebit)}
-                      </td>
-                      <td className="px-2.5 py-1 text-right text-slate-400 align-middle">-</td>
-                    </tr>
-                  )}
-                  {liveSettlement.finalPayout > 0 && (
-                    <tr className="bg-emerald-50/40">
-                      <td className="px-2.5 py-1 font-bold text-emerald-900 align-middle">
-                        {resolveSettlementCreditLedgerLabel()} <span className="text-emerald-700">(अंतिम परतावा)</span>
-                      </td>
-                      <td className="px-2 py-1 text-center font-bold text-emerald-700 align-middle">Cr</td>
-                      <td className="px-2.5 py-1 text-right text-slate-400 align-middle">-</td>
-                      <td className="px-2.5 py-1 text-right font-bold text-emerald-800 align-middle">
-                        {formatINR(liveSettlement.finalPayout)}
-                      </td>
-                    </tr>
-                  )}
-                  {liveSettlement.clawbackExpenseCredit > 0 && (
-                    <tr>
-                      <td className="px-2.5 py-1 font-medium text-slate-800 align-middle">
-                        {intExpenseName} <span className="text-slate-400">(जास्तीची तरतूद परत / Clawback)</span>
-                      </td>
-                      <td className="px-2 py-1 text-center font-bold text-emerald-700 align-middle">Cr</td>
-                      <td className="px-2.5 py-1 text-right text-slate-400 align-middle">-</td>
-                      <td className="px-2.5 py-1 text-right font-semibold align-middle">
-                        {formatINR(liveSettlement.clawbackExpenseCredit)}
-                      </td>
-                    </tr>
-                  )}
-                  {liveSettlement.principalPenalty > 0 && (
-                    <tr>
-                      <td className="px-2.5 py-1 font-medium text-slate-800 align-middle">
-                        {penaltyLedgerName} <span className="text-slate-400">(मुद्दलातून दंड वजावट)</span>
-                      </td>
-                      <td className="px-2 py-1 text-center font-bold text-emerald-700 align-middle">Cr</td>
-                      <td className="px-2.5 py-1 text-right text-slate-400 align-middle">-</td>
-                      <td className="px-2.5 py-1 text-right font-semibold align-middle">
-                        {formatINR(liveSettlement.principalPenalty)}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-                <tfoot className="bg-slate-100 font-bold text-slate-900 border-t border-slate-300">
-                  <tr>
-                    <td className="px-2.5 py-1.5" colSpan={2}>
-                      एकूण व्हाउचर बेरीज (Total)
-                    </td>
-                    <td className="px-2.5 py-1.5 text-right">₹ {formatINR(liveSettlement.totalDr)}</td>
-                    <td className="px-2.5 py-1.5 text-right">₹ {formatINR(liveSettlement.totalCr)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  };
+  const isTermDone = selectedAcc
+    ? selectedAcc.status === 'Matured' || isTermCompletedForAccount(selectedAcc, closureDate || activeBusinessDate)
+    : false;
+  const submitDisabled = loading || !selectedAcc || !!selectedAcc.isLienMarked || !liveSettlement.isBalanced;
+  const isSuccessMsg = message.includes('यशस्वी') || message.includes('completed');
 
   return (
-    <div className="p-3 space-y-4">
-      {/* Passing Mode Banner */}
-      {isPassingMode && (
-        <div className="bg-amber-500 text-white p-3 rounded-sm shadow flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <span className="text-xl">⚠️</span>
-            <div>
-              <p className="font-bold text-sm">व्हाउचर तपासणी व पासिंग मोड (Checker Inspection Mode)</p>
-              <p className="text-xs text-amber-100">
-                व्हाउचर क्र:{' '}
-                <span className="font-mono font-bold text-white">{passingVoucherData?.voucherNo || voucherId}</span> |
-                परतावा रक्कम:{' '}
-                <span className="font-bold text-white">
-                  ₹
-                  {formatINR(
-                    Number(
-                      passingClosureMeta?.totalPayoutAmount ??
-                        passingVoucherData?.totalAmount ??
-                        selectedAcc?.totalDepositedAmount ??
-                        0
-                    )
-                  )}
-                </span>{' '}
-                | स्थिती:{' '}
-                <span className="font-bold text-white">{passingVoucherData?.status || 'तपासणीसाठी प्रलंबित'}</span>
-                {passingClosureMeta?.renewedFdAccountNo && (
-                  <>
-                    {' '}
-                    | नवीन एफडी:{' '}
-                    <span className="font-mono font-bold text-white">{passingClosureMeta.renewedFdAccountNo}</span>
-                  </>
-                )}
-                {passingVoucherData?.narration && ` | तपशील: ${passingVoucherData.narration}`}
-              </p>
-            </div>
+    <div className="p-1.5 max-w-7xl mx-auto bg-gray-50 min-h-screen font-sans pb-4 space-y-2 text-xs">
+      {/* 1. STANDARD CBS TOP HEADER BANNER */}
+      <div className="bg-white px-3.5 py-2 rounded-sm shadow-xs border border-gray-200 border-b-2 border-primary flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="p-1.5 rounded-sm bg-primary/10 border border-primary/20 text-primary">
+            <Landmark className="w-4 h-4" />
           </div>
-          <div className="flex items-center space-x-2">
-            <button
-              type="button"
-              onClick={() =>
-                onNavigate ? onNavigate('voucher-posting') : (window.location.href = '/?tab=voucher-posting')
-              }
-              className="px-3 py-1 bg-white text-amber-800 text-xs font-bold rounded shadow hover:bg-amber-50"
-            >
-              ↩️ पासिंग यादीवर परत जा
-            </button>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-sm font-bold text-gray-900 leading-tight">
+                आरडी मुदतपूर्ती पेमेंट आणि खाते बंद (RD Payout &amp; Closure)
+              </h1>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-primary/10 border border-primary/20 text-primary text-[10.5px] font-bold">
+                <Building2 className="w-3 h-3" />
+                <span>{user?.branchName || 'मुख्य शाखा'}</span>
+              </span>
+            </div>
+            <p className="text-[10.5px] text-gray-500">
+              मुदतपूर्ती पेमेंट, मुदतपूर्व खाते बंद व एफडी नूतनीकरण प्रणाली
+            </p>
           </div>
         </div>
-      )}
 
-      {/* Header */}
-      <div className="flex justify-between items-center bg-white p-2 rounded-sm shadow-sm border border-gray-200">
-        <div>
-          <h1 className="text-base font-bold text-primary">
-            आरडी मुदतपूर्ती पेमेंट आणि खाते बंद (Payout & Closure)
-            {isPassingMode && (
-              <span className="ml-2 text-xs font-normal text-amber-600 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                (फक्त वाचन मोड)
-              </span>
-            )}
-          </h1>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isPassingMode && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>तपासणी मोड (Checker)</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              fetchAccounts();
+              fetchFdSchemes();
+            }}
+            className="p-1.5 rounded-sm bg-white hover:bg-slate-50 text-gray-700 border border-gray-300 transition-colors cursor-pointer shadow-2xs"
+            title="माहिती ताजी करा (Refresh)"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-primary ${loading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 
-      {message && (
-        <div
-          className={`text-xs p-2.5 rounded-sm border font-medium ${
-            message.includes('यशस्वी') || message.includes('completed')
-              ? 'bg-green-100 border-green-300 text-green-800'
-              : 'bg-red-100 border-red-300 text-red-700'
-          }`}
-        >
-          {message}
+      {/* Passing Mode Maker-Checker Verification Strip */}
+      {isPassingMode && (
+        <div className="p-2.5 bg-amber-50/90 border border-amber-300 border-l-4 border-l-amber-600 rounded-sm shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1.5 rounded-sm bg-amber-100 text-amber-800 border border-amber-300">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="font-bold text-xs text-amber-950 flex flex-wrap items-center gap-2">
+                  <span>व्हाउचर तपासणी व मंजुरी मोड (Maker-Checker Passing)</span>
+                  <span className="bg-amber-200/80 text-amber-900 text-[10px] px-2 py-0.5 rounded-sm font-bold border border-amber-300">
+                    फक्त वाचन (Read-Only)
+                  </span>
+                </div>
+                <div className="text-[11px] text-amber-900 flex flex-wrap items-center gap-3 mt-0.5">
+                  <span>
+                    व्हाउचर क्र.: <strong className="font-mono">{passingVoucherData?.voucherNo || voucherId || '-'}</strong>
+                  </span>
+                  <span>
+                    परतावा रक्कम:{' '}
+                    <strong className="font-mono text-emerald-800">
+                      ₹
+                      {formatINR(
+                        Number(
+                          passingClosureMeta?.totalPayoutAmount ??
+                            passingVoucherData?.totalAmount ??
+                            selectedAcc?.totalDepositedAmount ??
+                            0
+                        )
+                      )}
+                    </strong>
+                  </span>
+                  <span>
+                    स्थिती:{' '}
+                    <strong className="bg-amber-200/70 text-amber-950 px-1.5 py-0.2 rounded-sm text-[10px]">
+                      {passingVoucherData?.status || 'तपासणीसाठी प्रलंबित'}
+                    </strong>
+                  </span>
+                  {passingClosureMeta?.renewedFdAccountNo && (
+                    <span>
+                      नवीन एफडी: <strong className="font-mono">{passingClosureMeta.renewedFdAccountNo}</strong>
+                    </span>
+                  )}
+                  {passingVoucherData?.narration && (
+                    <span className="truncate max-w-xs" title={passingVoucherData.narration}>
+                      तपशील: <strong>{passingVoucherData.narration}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onNavigate ? onNavigate('voucher-posting') : (window.location.href = '/?tab=voucher-posting')
+                }
+                className="bg-white hover:bg-slate-100 text-gray-700 border border-gray-300 text-[11px] font-bold px-2.5 py-1 rounded-sm transition-colors flex items-center gap-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>मागे जा</span>
+              </button>
+              <button
+                type="button"
+                disabled={passingActionLoading}
+                onClick={() => setRejectModalOpen(true)}
+                className="bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-sm transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>रिजेक्ट करा</span>
+              </button>
+              <button
+                type="button"
+                disabled={passingActionLoading || passingVoucherData?.canPass === false}
+                onClick={handlePassVoucher}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1 rounded-sm shadow-2xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle className="w-3.5 h-3.5" />
+                <span>{passingActionLoading ? 'पास होत आहे...' : 'व्हाउचर पास करा (Approve)'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Main Layout */}
-      <fieldset disabled={isPassingMode} className="contents">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Account Details Panel */}
-          <div className="lg:col-span-1 bg-white p-3 rounded-sm shadow-sm border border-gray-200 space-y-3 h-fit">
-            <h2 className="text-xs font-bold text-primary border-b pb-1">खाते निवडा (Select Account)</h2>
-            <div>
-              <SearchableSelect
-                options={accounts.map((a) => {
-                  const legBadge = a.legacyAccountNumber ? ` [🏷️ जुने: ${a.legacyAccountNumber}]` : '';
-                  const holderLabel = a.memberName || a.customerName || '';
-                  return {
-                    value: a.rdAccountID,
-                    label: `${a.accountNo}${legBadge} - ${holderLabel}`,
-                  };
-                })}
-                value={selectedAccId}
-                onChange={handleAccountChange}
-                placeholder="नाव, जुना किंवा नवीन खाते क्रमांकाने शोधा..."
-                disabled={isPassingMode}
-              />
-            </div>
+      {/* Alert Strip */}
+      {message && (
+        <div
+          className={`text-xs px-3 py-2 rounded-sm border border-l-4 font-semibold flex items-center justify-between gap-2 ${
+            isSuccessMsg
+              ? 'bg-emerald-50 border-emerald-200 border-l-emerald-500 text-emerald-900'
+              : 'bg-red-50 border-red-200 border-l-red-500 text-red-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {isSuccessMsg ? (
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            )}
+            <span>{message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMessage('')}
+            className="text-current opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-            {selectedAcc && (
-              <div className="border-t border-gray-200 pt-3 space-y-2.5 text-xs text-gray-700">
-                <div className="flex justify-between items-center">
-                  <span>खातेदार नाव:</span>
-                  <div className="text-right">
-                    <span className="font-bold text-gray-900">
+      {/* 2. MAIN 12-COLUMN CBS SPLIT WORKSPACE */}
+      <form onSubmit={handleCloseSubmit}>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start">
+          {/* ================= LEFT 8 COLUMNS: RD CLOSURE & RENEWAL ENTRY CARD ================= */}
+          <div className="lg:col-span-8 bg-white rounded-sm shadow-xs border border-gray-200 border-t-2 border-primary flex flex-col overflow-visible">
+            <fieldset disabled={isPassingMode} className="min-w-0 p-3.5 space-y-3">
+              {/* STEP 1: RD Account Selector */}
+              <div>
+                <label className="text-[11px] font-bold text-primary mb-0.5 flex items-center gap-1">
+                  <Layers className="w-3 h-3 text-primary" />
+                  <span>१. आरडी खाते क्रमांक / ठेवीदार निवडा <span className="text-rose-600">*</span></span>
+                </label>
+                <div className="relative z-30">
+                  <SearchableSelect
+                    options={accounts.map((a) => {
+                      const legBadge = a.legacyAccountNumber ? ` [🏷️ जुने: ${a.legacyAccountNumber}]` : '';
+                      const holderLabel = a.memberName || a.customerName || '';
+                      return {
+                        value: a.rdAccountID,
+                        label: `${a.accountNo}${legBadge} - ${holderLabel}`,
+                      };
+                    })}
+                    value={selectedAccId}
+                    onChange={handleAccountChange}
+                    placeholder="नाव, जुना किंवा नवीन खाते क्रमांकाने शोधा..."
+                    disabled={isPassingMode}
+                  />
+                </div>
+              </div>
+
+              {/* Active Selected RD Account Teal Highlight Strip */}
+              {selectedAcc && (
+                <div className="px-3 py-2 bg-teal-50/70 rounded-sm border border-teal-200 border-l-4 border-l-primary flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-extrabold text-gray-900 text-[12.5px]">
                       {selectedAcc.memberName || selectedAcc.customerName}
                     </span>
-                    {selectedAcc.legacyAccountNumber && (
-                      <span className="block text-[9.5px] font-mono font-bold text-purple-950 bg-purple-100 border border-purple-300 px-1 py-0.2 rounded mt-0.5">
-                        🏷️ जुने आरडी: {selectedAcc.legacyAccountNumber}
+                    {selectedAcc.cifNo && (
+                      <span className="px-1.5 py-0.5 rounded-sm bg-white border border-teal-300 text-[#5A1A14] font-mono text-[10.5px] font-bold">
+                        CIF: {selectedAcc.cifNo}
                       </span>
                     )}
                   </div>
-                </div>
-                {selectedAcc.schemeName && (
-                  <div className="flex justify-between">
-                    <span>आरडी योजना ( व्याजदर ):</span>
-                    <span className="font-semibold text-gray-800">
-                      {selectedAcc.schemeName} ({selectedAcc.interestRate}%)
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded-sm bg-white border border-primary/30 text-primary font-mono font-bold">
+                      खाते क्र.: {selectedAcc.accountNo}
+                    </span>
+                    {selectedAcc.legacyAccountNumber && (
+                      <span className="px-2 py-0.5 rounded-sm bg-purple-100/80 border border-purple-300 text-purple-950 font-mono font-bold">
+                        जुने आरडी: {selectedAcc.legacyAccountNumber}
+                      </span>
+                    )}
+                    <span className="px-2 py-0.5 rounded-sm bg-amber-50 border border-amber-200 text-[#5A1A14] font-bold">
+                      मुद्दल: <b className="font-mono">₹{formatINR(selectedAcc.totalDepositedAmount)}</b>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-sm bg-white border border-teal-200 text-slate-800 font-bold">
+                      {selectedAcc.totalPaidInstallments}/{selectedAcc.durationMonths} म.
                     </span>
                   </div>
-                )}
-                <div className="flex justify-between">
-                  <span>मासिक हप्ता:</span>
-                  <span className="font-semibold text-gray-800">₹ {formatINR(selectedAcc.installmentAmount)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>भरलेले एकूण हप्ते:</span>
-                  <span className="font-semibold">
-                    {selectedAcc.totalPaidInstallments} / {selectedAcc.durationMonths} महिने
-                  </span>
-                </div>
-                {selectedAcc.maturityDate && (
-                  <div className="flex justify-between">
-                    <span>मुदतपूर्ती दिनांक:</span>
-                    <span className="font-medium text-gray-800">
-                      {new Date(selectedAcc.maturityDate).toLocaleDateString('en-GB')}
-                    </span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span>एकूण जमा मुद्दल:</span>
-                  <span className="font-bold text-[#9A3412]">₹ {formatINR(selectedAcc.totalDepositedAmount)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>जमा व्याज (Accrued):</span>
-                  <span className="font-bold text-emerald-600">₹ {formatINR(accruedInterest)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span>सध्याची खाते स्थिती:</span>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      selectedAcc.status === 'Matured' ||
-                      isTermCompletedForAccount(selectedAcc, closureDate || activeBusinessDate)
-                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                        : 'bg-green-100 text-green-700 border border-green-200'
-                    }`}
-                  >
-                    {selectedAcc.status}
-                    {selectedAcc.status === 'Active' &&
-                      isTermCompletedForAccount(selectedAcc, closureDate || activeBusinessDate) &&
-                      ' (मुदत पूर्ण)'}
-                  </span>
-                </div>
+              )}
 
-                {selectedAcc.isLienMarked && (
-                  <div className="p-2 bg-red-50 border border-red-300 rounded-sm text-[11px] text-red-700 font-semibold">
+              {/* Direct Lien Block Warning */}
+              {selectedAcc?.isLienMarked && (
+                <div className="bg-red-50 border border-red-300 border-l-4 border-l-red-600 rounded-sm p-2.5 text-xs text-red-950 flex items-start gap-2 font-semibold">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>
                     🔒 या आरडी खात्यावर कर्जाचे तारण (Lien: {selectedAcc.lienLoanAccountNo || 'सक्रिय कर्ज'}) नोंदवलेले
                     आहे. तारण मुक्त झाल्याशिवाय खाते बंद करता येणार नाही.
+                  </span>
+                </div>
+              )}
+
+              {/* STEP 2: Date & Action Type Strip */}
+              <div className="p-2.5 bg-slate-50/75 rounded-sm border border-gray-200 space-y-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                  <div className="md:col-span-4">
+                    <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                      व्यवहार दिनांक (Date) <span className="text-rose-600">*</span>
+                    </label>
+                    <CbsDateInput
+                      value={closureDate}
+                      onChange={(e) => {
+                        setClosureDate(e.target.value);
+                        if (activeSubTab === 'premature') {
+                          setIsPayoutManuallyEdited(false);
+                        }
+                      }}
+                      className={`${ctrlClass} font-mono font-bold`}
+                      required
+                    />
+                  </div>
+
+                  <div className="md:col-span-8">
+                    <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                      २. व्यवहार प्रकार व कृती (Transaction Action) <span className="text-rose-600">*</span>
+                    </label>
+                    <div className="flex">
+                      <button
+                        type="button"
+                        disabled={isPassingMode}
+                        onClick={() => handleTabSwitch('matured')}
+                        className={`${segBase} ${activeSubTab === 'matured' ? segOn : segOff}`}
+                      >
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        <span>मुदतपूर्ती (Matured)</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPassingMode}
+                        onClick={() => handleTabSwitch('premature')}
+                        className={`${segBase} ${activeSubTab === 'premature' ? segOn : segOff}`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>मुदतपूर्व (Premature)</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPassingMode}
+                        onClick={() => handleTabSwitch('renew')}
+                        className={`${segBase} ${activeSubTab === 'renew' ? segOn : segOff}`}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>नूतनीकरण (Renewal)</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Non-Matured Info Notice */}
+                {selectedAcc && activeSubTab === 'matured' && !isTermCompletedForAccount(selectedAcc, closureDate) && (
+                  <div className="p-2 bg-amber-50 border border-amber-200 rounded-sm text-[11px] text-amber-900">
+                    <strong>सूचना:</strong> या खात्याचे सर्व हप्ते ({selectedAcc.totalPaidInstallments}/
+                    {selectedAcc.durationMonths}) अद्याप पूर्ण भरलेले नाहीत; मुदतपूर्व बंदसाठी{' '}
+                    <strong>मुदतपूर्व (Premature)</strong> पर्याय वापरू शकता किंवा खालील देय परतावा रक्कम तपासून सबमिट करू शकता.
+                  </div>
+                )}
+
+                {/* Premature Formula Summary Pill */}
+                {selectedAcc && activeSubTab === 'premature' && !isPassingMode && (
+                  <div className="px-2.5 py-1.5 rounded-sm bg-amber-50/90 border border-amber-200 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-1.5">
+                    <span>
+                      कालावधी: <b>{formulaCalculation.prematureMonths} महिने</b> • लागू व्याजदर:{' '}
+                      <b>{formulaCalculation.prematureRate}%</b> ({selectedAcc.interestRate}% - {formulaCalculation.penaltyRate}% दंड)
+                    </span>
+                    <span className="font-mono font-bold text-[#7C2418] bg-white px-2 py-0.5 rounded-sm border border-amber-200">
+                      सूत्रानुसार व्याज: ₹{formatINR(formulaCalculation.recalcPrematureInt)}
+                    </span>
+                  </div>
+                )}
+
+                {/* Target FD Scheme Sub-Panel for Renewal */}
+                {selectedAcc && activeSubTab === 'renew' && (
+                  <div className="p-2.5 bg-white rounded-sm border border-amber-300 border-l-4 border-l-primary">
+                    <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                      नूतनीकरण योजना निवडा (Target FD Scheme) <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      value={targetFdSchemeId}
+                      onChange={(e) => setTargetFdSchemeId(e.target.value)}
+                      className={`${ctrlClass} font-semibold cursor-pointer`}
+                      required
+                    >
+                      <option value="">--- मुदत ठेव (FD) योजना निवडा ---</option>
+                      {fdSchemes
+                        .filter((s) => !selectedAcc?.branchID || !s.branchID || s.branchID === selectedAcc.branchID)
+                        .map((s) => (
+                          <option key={s.fdSchemeID} value={s.fdSchemeID}>
+                            {s.branchID ? `🏢 [${s.branch?.branchName || 'विशिष्ट शाखा'}] ` : '🌐 [सर्व शाखा] '}
+                            {s.schemeName} ({s.interestRate}% - {s.durationMonths} महिने)
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {!selectedAcc ? (
+                <div className="p-6 text-center space-y-1.5 border border-dashed border-gray-300 rounded-sm bg-slate-50/50">
+                  <BookOpen className="w-6 h-6 text-gray-400 mx-auto" />
+                  <h3 className="text-xs font-bold text-gray-700">
+                    वर आरडी खाते क्रमांक किंवा ठेवीदाराचे नाव निवडा
+                  </h3>
+                  <p className="text-[11px] text-gray-500 max-w-md mx-auto">
+                    खाते निवडताच मुदतपूर्ती, मुदतपूर्व बंद व नूतनीकरणाचा हिशोब, संपादन पॅनेल व लेखा व्हाउचर प्रिव्ह्यू येथे दिसतील.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* STEP 3: Editable Settlement & Payout Panel */}
+                  <div className="p-3 bg-slate-50/75 rounded-sm border border-gray-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-gray-200">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-bold text-primary">
+                          ३. परतावा हिशोब व संपादन (Settlement &amp; Editable Payout)
+                        </span>
+                        {liveSettlement.isCustom && !isPassingMode && (
+                          <span className="text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 px-1.5 py-0.2 rounded-sm">
+                            संपादित (मूळ: ₹{formatINR(liveSettlement.calculatedPayout)})
+                          </span>
+                        )}
+                      </div>
+                      {!isPassingMode && (
+                        <button
+                          type="button"
+                          onClick={handleResetToDefaultCalculation}
+                          className="px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-700 font-bold rounded-sm text-[10.5px] border border-gray-300 flex items-center gap-1 cursor-pointer"
+                          title="सूत्रानुसार मूळ परतावा रक्कम पूर्ववत करा"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>मूळ हिशोब पूर्ववत</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+                          निव्वळ देय व्याज (+) / दंड वजावट (-) (₹)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="text"
+                          value={netAdjustmentInputStr}
+                          onChange={(e) => handleNetAdjustmentInputChange(e.target.value)}
+                          disabled={isPassingMode}
+                          placeholder="उदा. 500 किंवा -150"
+                          className={`${ctrlClass} font-bold font-mono`}
+                        />
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          धन (+) = देय व्याज; उणे (-) = मुद्दलातून दंड कपात.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-emerald-900 mb-0.5">
+                          {activeSubTab === 'renew'
+                            ? 'अंतिम नूतनीकरण वर्ग रक्कम (₹)'
+                            : 'अंतिम देय परतावा रक्कम (₹)'}{' '}
+                          <span className="text-rose-600">*</span>
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-emerald-700">
+                            ₹
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={payoutInputStr}
+                            onChange={(e) => handlePayoutInputChange(e.target.value)}
+                            disabled={isPassingMode}
+                            required
+                            placeholder="परतावा रक्कम टाका..."
+                            className="w-full h-8 text-sm font-black font-mono border-2 border-emerald-500 rounded-sm pl-6 pr-2 focus:outline-none focus:ring-1 focus:ring-emerald-300 bg-white text-emerald-800 disabled:bg-slate-100 disabled:text-slate-600"
+                          />
+                        </div>
+                        <p className="text-[10px] text-emerald-800 mt-0.5 font-medium">
+                          मराठी (०-९) व इंग्रजी (0-9) दोन्ही अंकास सपोर्ट.
+                        </p>
+                      </div>
+                    </div>
+
+                    {(liveSettlement.extraExpenseDebit > 0 ||
+                      liveSettlement.clawbackExpenseCredit > 0 ||
+                      liveSettlement.principalPenalty > 0) && (
+                      <div className="flex flex-wrap gap-1.5 text-[10.5px] pt-0.5">
+                        {liveSettlement.payableDebit > 0 && (
+                          <span className="bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 rounded-sm font-medium">
+                            देणे व्याज नावे (Dr): ₹{formatINR(liveSettlement.payableDebit)}
+                          </span>
+                        )}
+                        {liveSettlement.extraExpenseDebit > 0 && (
+                          <span className="bg-amber-50 text-[#7C2418] border border-amber-200 px-2 py-0.5 rounded-sm font-medium">
+                            अतिरिक्त व्याज खर्च (Dr): ₹{formatINR(liveSettlement.extraExpenseDebit)}
+                          </span>
+                        )}
+                        {liveSettlement.clawbackExpenseCredit > 0 && (
+                          <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-sm font-medium">
+                            तरतूद परत जमा (Cr Clawback): ₹{formatINR(liveSettlement.clawbackExpenseCredit)}
+                          </span>
+                        )}
+                        {liveSettlement.principalPenalty > 0 && (
+                          <span className="bg-rose-50 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-sm font-medium">
+                            दंड उत्पन्न जमा (Cr Penalty): ₹{formatINR(liveSettlement.principalPenalty)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* STEP 4: Payout Destination & Remarks */}
+                  <div className="space-y-2.5">
+                    {activeSubTab !== 'renew' ? (
+                      <>
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                          <div className="md:col-span-5">
+                            <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                              ४. पेमेंट पद्धत (Payout Mode) <span className="text-rose-600">*</span>
+                            </label>
+                            <select
+                              value={paymentMode}
+                              onChange={(e) => setPaymentMode(e.target.value as 'Cash' | 'Bank' | 'Transfer')}
+                              className={`${ctrlClass} font-bold text-primary cursor-pointer`}
+                              disabled={isPassingMode}
+                              required
+                            >
+                              <option value="Cash">💵 रोख परतावा (Cash Payout)</option>
+                              <option value="Bank">🏦 बँक ट्रान्सफर (Bank Account)</option>
+                              <option value="Transfer">💳 बचत खात्यात वर्ग (Transfer to Saving)</option>
+                            </select>
+                          </div>
+
+                          <div className="md:col-span-7">
+                            <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                              शेरा / टीप (Remarks - ऐच्छिक)
+                            </label>
+                            <input
+                              type="text"
+                              value={closureRemarks}
+                              onChange={(e) => setClosureRemarks(e.target.value)}
+                              disabled={isPassingMode}
+                              placeholder="परतावा रकमेत बदल केल्यास कारण / शेरा येथे लिहा..."
+                              className={ctrlClass}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 bg-slate-50/90 rounded-sm border border-gray-200 border-l-4 border-l-primary">
+                          {paymentMode === 'Cash' && (
+                            <CashLedgerReflectBadge
+                              branchId={selectedAcc?.branchID}
+                              transactionType="Withdrawal"
+                              customTitle="रोख परतावा खाते (Cash Payout Ledger)"
+                              className="!py-1.5 !px-2"
+                            />
+                          )}
+
+                          {paymentMode === 'Bank' && (
+                            <div>
+                              <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                                बँक जी.एल. खाते निवडा (Bank GL Account) <span className="text-rose-600">*</span>
+                              </label>
+                              <BankLedgerSelect
+                                value={bankLedgerId}
+                                onChange={(id) => setBankLedgerId(id)}
+                                disabled={isPassingMode}
+                                hideLabel
+                                required
+                                showCountBadge
+                              />
+                            </div>
+                          )}
+
+                          {paymentMode === 'Transfer' && (
+                            <div className="space-y-1.5">
+                              <label className="block text-[11px] font-bold text-gray-700">
+                                जमा करावयाचे बचत खाते निवडा (Target Saving Account) <span className="text-rose-600">*</span>
+                              </label>
+                              <select
+                                value={savingAccountId || ''}
+                                onChange={(e) => setSavingAccountId(Number(e.target.value) || 0)}
+                                className={`${ctrlClass} font-semibold border-emerald-300 bg-emerald-50/60`}
+                                disabled={isPassingMode || loadingSavingAccounts}
+                                required
+                              >
+                                <option value="">
+                                  {loadingSavingAccounts ? 'बचत खाती लोड होत आहेत...' : '--- बचत खाते निवडा ---'}
+                                </option>
+                                {customerSavingAccounts.map((sb: any) => (
+                                  <option key={sb.savingAccountID} value={sb.savingAccountID}>
+                                    {sb.accountNo || sb.accountNumber} ({sb.schemeName || 'बचत खाते'}) — शिल्लक: ₹
+                                    {Number(sb.currentBalance ?? sb.balance ?? 0).toLocaleString('en-IN', {
+                                      minimumFractionDigits: 2,
+                                    })}
+                                  </option>
+                                ))}
+                              </select>
+                              {!loadingSavingAccounts && customerSavingAccounts.length === 0 && (
+                                <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-300 rounded-sm px-2.5 py-1.5 font-medium">
+                                  ⚠️ या ग्राहकाचे कोणतेही सक्रिय बचत खाते आढळले नाही. कृपया रोख किंवा बँक पेमेंट पद्धत निवडा.
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-0.5">
+                          शेरा / टीप (Remarks - ऐच्छिक)
+                        </label>
+                        <input
+                          type="text"
+                          value={closureRemarks}
+                          onChange={(e) => setClosureRemarks(e.target.value)}
+                          disabled={isPassingMode}
+                          placeholder="आरडी ते एफडी नूतनीकरण शेरा..."
+                          className={ctrlClass}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </fieldset>
+
+            {/* Horizontal Footer Action Bar */}
+            <div className="px-3.5 py-2.5 bg-slate-50/70 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {selectedAcc ? (
+                  <>
+                    <span className="px-2.5 py-1 rounded-sm bg-white border border-gray-200 text-gray-800 font-semibold">
+                      मुद्दल: <b className="font-mono">₹{formatINR(liveSettlement.principal)}</b>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-sm bg-amber-50 border border-amber-200 text-amber-950 font-semibold">
+                      {liveSettlement.principalPenalty > 0 ? 'दंड:' : 'व्याज:'}{' '}
+                      <b className="font-mono text-[#7C2418]">
+                        {liveSettlement.principalPenalty > 0
+                          ? `-₹${formatINR(liveSettlement.principalPenalty)}`
+                          : `₹${formatINR(liveSettlement.effectiveInterest)}`}
+                      </b>
+                    </span>
+                    <span className="px-2.5 py-1 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                      {activeSubTab === 'renew' ? 'नूतनीकरण:' : 'अंतिम देय:'}{' '}
+                      <b className="font-mono text-emerald-700">₹{formatINR(liveSettlement.finalPayout)}</b>
+                    </span>
+                    {selectedAcc.isLienMarked && (
+                      <span className="px-2 py-1 rounded-sm bg-rose-100 border border-rose-300 text-rose-900 text-[11px] font-bold">
+                        🔒 तारण बोजा
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-[11px] text-gray-500">
+                    व्यवहार पूर्ण करण्यासाठी आरडी खाते निवडा.
+                  </span>
+                )}
+              </div>
+
+              {isPassingMode ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={passingActionLoading}
+                    onClick={() => setRejectModalOpen(true)}
+                    className="px-3 py-1.5 rounded-sm bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>रिजेक्ट करा</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={passingActionLoading || passingVoucherData?.canPass === false}
+                    onClick={handlePassVoucher}
+                    className="px-4 py-1.5 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    <span>{passingActionLoading ? 'पास होत आहे...' : 'व्हाउचर पास करा (Approve)'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleResetForm}
+                    className="px-3 py-1.5 rounded-sm bg-white hover:bg-slate-50 text-gray-700 border border-gray-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5 text-gray-600" />
+                    <span>नवीन नोंद</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={submitDisabled}
+                    className={`px-5 py-1.5 rounded-sm text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all ${
+                      submitDisabled
+                        ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                        : activeSubTab === 'premature'
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                        : activeSubTab === 'renew'
+                        ? 'bg-primary hover:opacity-90 text-white cursor-pointer'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                    }`}
+                  >
+                    {loading ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>प्रक्रिया चालू...</span>
+                      </>
+                    ) : activeSubTab === 'renew' ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>नूतनीकरण सबमिट करा</span>
+                      </>
+                    ) : activeSubTab === 'premature' ? (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        <span>मुदतपूर्व बंद सबमिट करा</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        <span>मुदतपूर्ती पेमेंट सबमिट करा</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* ================= RIGHT 4 COLUMNS: STICKY RD STATUS, SETTLEMENT & VOUCHER PREVIEW ================= */}
+          <div className="lg:col-span-4 space-y-2.5 lg:sticky lg:top-2">
+            <div className="bg-white rounded-sm shadow-xs border border-gray-200 border-t-2 border-primary flex flex-col overflow-hidden">
+              <div className="px-3.5 py-2 bg-teal-50/70 border-b border-teal-200/70 flex items-center justify-between gap-2">
+                <span className="border-l-4 border-primary pl-2 text-primary font-bold text-xs">
+                  आरडी स्थिती व सेटलमेंट (RD &amp; Settlement)
+                </span>
+                {selectedAcc && (
+                  <div className="flex items-center gap-1">
+                    {selectedAcc.isLienMarked && (
+                      <span className="px-1.5 py-0.5 rounded-sm text-[9.5px] font-bold bg-rose-50 text-rose-800 border border-rose-300">
+                        🔒 तारण
+                      </span>
+                    )}
+                    <span
+                      className={`px-2 py-0.5 rounded-sm text-[10px] font-bold border ${
+                        isTermDone
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}
+                    >
+                      {isTermDone ? 'मुदतपूर्ण' : 'सक्रिय'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {selectedAcc ? (
+                <div className="p-3 space-y-2.5">
+                  {/* 1. Profile Box */}
+                  <div className="p-2.5 rounded-sm bg-teal-50/50 border border-teal-200/80 space-y-1.5">
+                    <div className="text-[13px] font-extrabold text-gray-900 leading-snug break-words">
+                      {selectedAcc.memberName || selectedAcc.customerName}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                      <span className="px-2 py-0.5 rounded-sm bg-white border border-teal-300 text-primary font-mono font-bold shadow-2xs">
+                        खाते: {selectedAcc.accountNo}
+                      </span>
+                      {selectedAcc.legacyAccountNumber && (
+                        <span className="px-2 py-0.5 rounded-sm bg-purple-50 border border-purple-300 text-purple-900 font-mono font-bold shadow-2xs">
+                          जुने आरडी: {selectedAcc.legacyAccountNumber}
+                        </span>
+                      )}
+                      {selectedAcc.cifNo && (
+                        <span className="px-1.5 py-0.5 rounded-sm bg-white border border-teal-200 text-gray-700 font-mono text-[10px] font-semibold">
+                          CIF: {selectedAcc.cifNo}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10.5px] text-gray-700">
+                      योजना: <b className="text-gray-900">{selectedAcc.schemeName}</b> ({selectedAcc.interestRate}%)
+                    </div>
+                    <div className="w-full bg-teal-100 rounded-full h-1.5 overflow-hidden">
+                      <div
+                        className="bg-primary h-1.5 rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, (selectedAcc.totalPaidInstallments / (selectedAcc.durationMonths || 1)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 2. 2x2 KPI Tiles */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="p-2 rounded-sm bg-amber-50/80 border border-amber-200">
+                      <div className="text-[10px] font-bold text-[#5A1A14]">एकूण जमा मुद्दल</div>
+                      <div className="text-sm font-black font-mono text-[#4A1410] mt-0.5">
+                        ₹{formatINR(liveSettlement.principal)}
+                      </div>
+                      <div className="text-[9.5px] text-[#7C2418] mt-0.5">
+                        हप्ता: ₹{formatINR(selectedAcc.installmentAmount)}
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded-sm bg-emerald-50/75 border border-emerald-200">
+                      <div className="text-[10px] font-bold text-emerald-900">पूर्वी तरतूद व्याज</div>
+                      <div className="text-sm font-black font-mono text-emerald-900 mt-0.5">
+                        ₹{formatINR(liveSettlement.provisionedInterest)}
+                      </div>
+                      <div className="text-[9.5px] text-emerald-800 font-semibold mt-0.5">
+                        व्याजदर: {selectedAcc.interestRate}% p.a.
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded-sm bg-orange-50/70 border border-amber-200">
+                      <div className="text-[10px] font-bold text-[#5A1A14]">मुदतपूर्ती दिनांक</div>
+                      <div className="text-[11px] font-bold font-mono text-[#4A1410] mt-0.5">
+                        {formatDateDisp(selectedAcc.maturityDate)}
+                      </div>
+                      <div className="text-[9.5px] text-slate-600 mt-0.5 font-mono">
+                        सुरू: {formatDateDisp(selectedAcc.openingDate)}
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded-sm bg-cyan-50/60 border border-cyan-200">
+                      <div className="text-[10px] font-bold text-cyan-950">भरलेले हप्ते</div>
+                      <div className="text-xs font-black font-mono text-primary mt-0.5">
+                        {selectedAcc.totalPaidInstallments}/{selectedAcc.durationMonths} महिने
+                      </div>
+                      <div className="text-[9.5px] font-semibold text-cyan-900 mt-0.5">
+                        {isTermDone ? 'मुदत पूर्ण' : 'हप्ते सुरू'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3. Read-Only Settlement Breakdown Table */}
+                  <div className="border border-gray-200 rounded-sm divide-y divide-gray-200 bg-white overflow-hidden text-xs">
+                    <div className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-gray-700 font-semibold">एकूण जमा मुद्दल (Principal)</span>
+                      <span className="font-mono font-bold text-gray-900">₹ {formatINR(liveSettlement.principal)}</span>
+                    </div>
+                    <div className="px-3 py-1.5 bg-emerald-50/40 flex items-center justify-between gap-2 text-[11.5px]">
+                      <span className="text-emerald-950 font-semibold">पूर्वी तरतूद व्याज (Accrued GL)</span>
+                      <span className="font-mono font-bold text-emerald-800">₹ {formatINR(liveSettlement.provisionedInterest)}</span>
+                    </div>
+                    <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11.5px]">
+                      <span className="text-gray-700 font-semibold">
+                        {liveSettlement.principalPenalty > 0 ? 'मुद्दलातून दंड वजावट' : 'प्रत्यक्ष देय व्याज'}
+                      </span>
+                      <span
+                        className={`font-mono font-bold ${
+                          liveSettlement.principalPenalty > 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {liveSettlement.principalPenalty > 0
+                          ? `- ₹ ${formatINR(liveSettlement.principalPenalty)}`
+                          : `+ ₹ ${formatINR(liveSettlement.effectiveInterest)}`}
+                      </span>
+                    </div>
+                    {liveSettlement.extraExpenseDebit > 0 && (
+                      <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-amber-900 font-semibold">अतिरिक्त व्याज खर्च (Dr)</span>
+                        <span className="font-mono font-bold text-amber-800">+ ₹ {formatINR(liveSettlement.extraExpenseDebit)}</span>
+                      </div>
+                    )}
+                    {liveSettlement.clawbackExpenseCredit > 0 && (
+                      <div className="px-3 py-1.5 bg-purple-50/40 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-purple-900 font-semibold">तरतूद परत (Cr Clawback)</span>
+                        <span className="font-mono font-bold text-purple-800">- ₹ {formatINR(liveSettlement.clawbackExpenseCredit)}</span>
+                      </div>
+                    )}
+                    <div className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-gray-700 font-semibold truncate">
+                        {activeSubTab === 'renew' ? 'नवीन योजना' : 'परतावा खाते'}
+                      </span>
+                      <span className="font-semibold text-slate-900 truncate max-w-[165px]" title={resolveSettlementCreditLedgerLabel()}>
+                        {resolveSettlementCreditLedgerLabel()}
+                      </span>
+                    </div>
+
+                    <div className="px-3 py-2.5 bg-teal-50/80 border-l-4 border-l-primary flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-gray-900">
+                          {activeSubTab === 'renew' ? 'नवीन एफडी नूतनीकरण रक्कम' : 'अंतिम देय रक्कम'}
+                        </div>
+                        <div className="text-[10px] text-gray-600 mt-0.5">
+                          {activeSubTab === 'renew' ? 'FD Renewal Amount' : 'Net Payable'}
+                        </div>
+                      </div>
+                      <div className="text-base font-mono font-black text-primary whitespace-nowrap">
+                        ₹ {formatINR(liveSettlement.finalPayout)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-6 text-center text-gray-500 flex flex-col items-center justify-center min-h-[260px] space-y-2">
+                  <div className="p-2.5 rounded-full bg-slate-100 text-gray-400 border border-gray-200">
+                    <Landmark className="w-6 h-6" />
+                  </div>
+                  <div className="text-xs font-bold text-gray-700">कोणतेही आरडी खाते निवडलेले नाही</div>
+                  <p className="text-[11px] text-gray-500 max-w-[230px]">
+                    डावीकडील यादीतून आरडी खाते निवडताच येथे मुद्दल, तरतूद व्याज, दंड व अंतिम देय सेटलमेंट दिसेल.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Card 2: Collapsible Accounting Voucher Preview Card */}
+            {selectedAcc && (
+              <div className="bg-white rounded-sm shadow-xs border border-gray-200 overflow-hidden">
+                <div className="px-3 py-2 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-primary" />
+                    <span>लेखा व्हाउचर प्रिव्ह्यू</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-sm border ${
+                        liveSettlement.isBalanced
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      {liveSettlement.isBalanced ? 'संतुलित' : 'असंतुलित'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowVoucherPreview((prev) => !prev)}
+                      className="text-[11px] text-primary hover:underline font-bold flex items-center gap-0.5 cursor-pointer"
+                    >
+                      {showVoucherPreview ? (
+                        <>लपवा <ChevronUp className="w-3 h-3" /></>
+                      ) : (
+                        <>पाहा <ChevronDown className="w-3 h-3" /></>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {showVoucherPreview && (
+                  <div className="max-h-56 overflow-y-auto">
+                    <table className="w-full border-collapse text-[11px] leading-tight">
+                      <thead className="bg-[#5A1A14] text-amber-50 text-[10px] uppercase font-bold sticky top-0">
+                        <tr>
+                          <th className="py-1 px-2 text-left w-10">Dr/Cr</th>
+                          <th className="py-1 px-2 text-left">खाते (Ledger)</th>
+                          <th className="py-1 px-2 text-right w-24">रक्कम (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-100">
+                        {liveSettlement.principal > 0 && (
+                          <tr>
+                            <td className="py-1 px-2 font-bold text-rose-700">Dr</td>
+                            <td className="py-1 px-2 font-medium text-slate-800 truncate max-w-[160px]" title={`${rdLiabilityName} (मुद्दल निर्लेखन)`}>
+                              {rdLiabilityName}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {formatINR(liveSettlement.principal)}
+                            </td>
+                          </tr>
+                        )}
+                        {liveSettlement.payableDebit > 0 && (
+                          <tr>
+                            <td className="py-1 px-2 font-bold text-rose-700">Dr</td>
+                            <td className="py-1 px-2 font-medium text-slate-800 truncate max-w-[160px]" title={`${intPayableName} (तरतूद निर्लेखन)`}>
+                              {intPayableName}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {formatINR(liveSettlement.payableDebit)}
+                            </td>
+                          </tr>
+                        )}
+                        {liveSettlement.extraExpenseDebit > 0 && (
+                          <tr>
+                            <td className="py-1 px-2 font-bold text-rose-700">Dr</td>
+                            <td className="py-1 px-2 font-medium text-slate-800 truncate max-w-[160px]" title={`${intExpenseName} (चालू व्याज खर्च)`}>
+                              {intExpenseName}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {formatINR(liveSettlement.extraExpenseDebit)}
+                            </td>
+                          </tr>
+                        )}
+                        {liveSettlement.finalPayout > 0 && (
+                          <tr className="bg-emerald-50/40">
+                            <td className="py-1 px-2 font-bold text-emerald-700">Cr</td>
+                            <td className="py-1 px-2 font-bold text-emerald-900 truncate max-w-[160px]" title={`${resolveSettlementCreditLedgerLabel()} (अंतिम परतावा)`}>
+                              {resolveSettlementCreditLedgerLabel()}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-bold text-emerald-800 whitespace-nowrap">
+                              {formatINR(liveSettlement.finalPayout)}
+                            </td>
+                          </tr>
+                        )}
+                        {liveSettlement.clawbackExpenseCredit > 0 && (
+                          <tr>
+                            <td className="py-1 px-2 font-bold text-emerald-700">Cr</td>
+                            <td className="py-1 px-2 font-medium text-slate-800 truncate max-w-[160px]" title={`${intExpenseName} (जास्तीची तरतूद परत)`}>
+                              {intExpenseName}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {formatINR(liveSettlement.clawbackExpenseCredit)}
+                            </td>
+                          </tr>
+                        )}
+                        {liveSettlement.principalPenalty > 0 && (
+                          <tr>
+                            <td className="py-1 px-2 font-bold text-emerald-700">Cr</td>
+                            <td className="py-1 px-2 font-medium text-slate-800 truncate max-w-[160px]" title={`${penaltyLedgerName} (मुद्दलातून दंड वजावट)`}>
+                              {penaltyLedgerName}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {formatINR(liveSettlement.principalPenalty)}
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                      <tfoot className="bg-slate-50 border-t border-gray-200 font-bold text-[10.5px]">
+                        <tr>
+                          <td colSpan={2} className="py-1 px-2 text-right text-slate-600">Dr / Cr बेरीज:</td>
+                          <td className="py-1 px-2 text-right font-mono text-primary">
+                            {formatINR(liveSettlement.totalDr)} / {formatINR(liveSettlement.totalCr)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
                   </div>
                 )}
               </div>
             )}
           </div>
-
-          {/* Action Panel Column */}
-          <div className="lg:col-span-2 space-y-4">
-            {selectedAcc ? (
-              <div className="bg-white p-3 rounded-sm shadow-sm border border-gray-200 space-y-3">
-                {/* Internal Tab Headers */}
-                <div className="flex border-b border-gray-200 pb-2 mb-3">
-                  <button
-                    type="button"
-                    disabled={isPassingMode}
-                    onClick={() => handleTabSwitch('matured')}
-                    className={`flex-1 pb-1.5 text-xs font-bold text-center border-b-2 transition duration-200 ${
-                      activeSubTab === 'matured'
-                        ? 'border-primary text-primary'
-                        : 'border-transparent text-gray-500 hover:text-gray-700'
-                    }`}
-                  >
-                    मुदतपूर्ती बंद (Matured)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isPassingMode}
-                    onClick={() => handleTabSwitch('premature')}
-                    className={`flex-1 pb-1.5 text-xs font-bold text-center border-b-2 transition duration-200 ${
-                      activeSubTab === 'premature'
-                        ? 'border-primary text-primary'
-                        : 'border-transparent text-gray-500 hover:text-gray-700'
-                    }`}
-                  >
-                    मुदतपूर्व बंद (Premature)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isPassingMode}
-                    onClick={() => handleTabSwitch('renew')}
-                    className={`flex-1 pb-1.5 text-xs font-bold text-center border-b-2 transition duration-200 ${
-                      activeSubTab === 'renew'
-                        ? 'border-primary text-primary'
-                        : 'border-transparent text-gray-500 hover:text-gray-700'
-                    }`}
-                  >
-                    नूतनीकरण (Renewal)
-                  </button>
-                </div>
-
-                {/* Form Content depending on active tab */}
-                <form onSubmit={handleCloseSubmit} className="space-y-4">
-                  {activeSubTab === 'matured' && (
-                    <div className="space-y-3">
-                      {!isTermCompletedForAccount(selectedAcc, closureDate) && (
-                        <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-sm text-xs text-amber-800">
-                          <strong>सूचना:</strong> या खात्याचे सर्व हप्ते ({selectedAcc.totalPaidInstallments}/
-                          {selectedAcc.durationMonths}) अद्याप पूर्ण भरलेले नाहीत; मुदतपूर्व बंदसाठी{' '}
-                          <strong>मुदतपूर्व बंद (Premature)</strong> टॅब वापरू शकता किंवा खालील देय परतावा रक्कम तपासून
-                          सबमिट करू शकता.
-                        </div>
-                      )}
-                      <div>
-                        <label className={labelClass}>
-                          मुदतपूर्ती पावती तारीख (Maturity Payout Date) <span className="text-red-500">*</span>
-                        </label>
-                        <CbsDateInput
-                          value={closureDate}
-                          onChange={(e) => setClosureDate(e.target.value)}
-                          className={inputClass}
-                          required
-                        />
-                      </div>
-                      {renderPayoutDestinationSection()}
-                      {renderEditableSettlementPanel()}
-                    </div>
-                  )}
-
-                  {activeSubTab === 'premature' && (
-                    <div className="space-y-3">
-                      <div>
-                        <label className={labelClass}>
-                          बंद केल्याची तारीख (Closure Date) <span className="text-red-500">*</span>
-                        </label>
-                        <CbsDateInput
-                          value={closureDate}
-                          onChange={(e) => {
-                            setClosureDate(e.target.value);
-                            setIsPayoutManuallyEdited(false);
-                          }}
-                          className={inputClass}
-                          required
-                        />
-                      </div>
-                      {renderPayoutDestinationSection()}
-                      {renderEditableSettlementPanel()}
-                    </div>
-                  )}
-
-                  {activeSubTab === 'renew' && (
-                    <div className="space-y-3">
-                      <div>
-                        <label className={labelClass}>
-                          नूतनीकरण तारीख (Renewal Date) <span className="text-red-500">*</span>
-                        </label>
-                        <CbsDateInput
-                          value={closureDate}
-                          onChange={(e) => setClosureDate(e.target.value)}
-                          className={inputClass}
-                          required
-                        />
-                      </div>
-                      <div>
-                        <label className={labelClass}>
-                          नूतनीकरण योजना निवडा (Select Target FD Scheme) <span className="text-red-500">*</span>
-                        </label>
-                        <select
-                          value={targetFdSchemeId}
-                          onChange={(e) => setTargetFdSchemeId(e.target.value)}
-                          className={inputClass}
-                          required
-                        >
-                          <option value="">--- मुदत ठेव (FD) योजना निवडा ---</option>
-                          {fdSchemes
-                            .filter((s) => !selectedAcc?.branchID || !s.branchID || s.branchID === selectedAcc.branchID)
-                            .map((s) => (
-                              <option key={s.fdSchemeID} value={s.fdSchemeID}>
-                                {s.branchID ? `🏢 [${s.branch?.branchName || 'विशिष्ट शाखा'}] ` : '🌐 [सर्व शाखा] '}
-                                {s.schemeName} ({s.interestRate}% - {s.durationMonths} महिने)
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                      {renderEditableSettlementPanel()}
-                    </div>
-                  )}
-
-                  {!isPassingMode && (
-                    <div className="flex justify-end pt-3 border-t border-gray-200">
-                      <button
-                        type="submit"
-                        disabled={loading || !!selectedAcc.isLienMarked || !liveSettlement.isBalanced}
-                        className="px-5 py-1.5 bg-primary hover:bg-[#7C2418] text-white font-semibold rounded-sm text-xs shadow-sm transition duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {loading
-                          ? 'प्रक्रिया चालू आहे...'
-                          : activeSubTab === 'renew'
-                            ? `आरडी नूतनीकरण सबमिट करा (₹${formatINR(liveSettlement.finalPayout)})`
-                            : `खाते बंद व्यवहार सबमिट करा (₹${formatINR(liveSettlement.finalPayout)})`}
-                      </button>
-                    </div>
-                  )}
-                </form>
-              </div>
-            ) : (
-              <div className="bg-gray-50 border border-gray-200 rounded-sm p-8 text-center text-gray-500 font-medium text-xs">
-                खाते बंद / मॅच्युरिटी व्यवहार करण्यासाठी डाव्या बाजूकडील पॅनेलमधून सक्रीय खाते निवडा.
-              </div>
-            )}
-          </div>
         </div>
-      </fieldset>
-
-      {/* Passing Mode Actions Bar */}
-      {isPassingMode && (
-        <div className="bg-white p-4 rounded-sm shadow-sm border border-gray-200 flex justify-between items-center">
-          <button
-            type="button"
-            onClick={() =>
-              onNavigate ? onNavigate('voucher-posting') : (window.location.href = '/?tab=voucher-posting')
-            }
-            className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-750 font-bold rounded text-xs border border-gray-300 transition"
-          >
-            ↩️ पासिंग यादीवर परत जा (Back to Queue)
-          </button>
-          <div className="flex space-x-3">
-            <button
-              type="button"
-              disabled={passingActionLoading}
-              onClick={() => setRejectModalOpen(true)}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold rounded text-xs shadow transition disabled:opacity-50"
-            >
-              ❌ नामंजूर / रद्द करा (Reject Voucher)
-            </button>
-            <button
-              type="button"
-              disabled={passingActionLoading || passingVoucherData?.canPass === false}
-              onClick={handlePassVoucher}
-              className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-xs shadow transition disabled:opacity-50"
-            >
-              {passingActionLoading ? 'पास करत आहे...' : '✅ मंजूर व पास करा (Approve & Pass)'}
-            </button>
-          </div>
-        </div>
-      )}
+      </form>
 
       {/* Reject Modal */}
       {rejectModalOpen && (
@@ -1541,6 +1876,11 @@ export default function RdWithdrawalMaturity({
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

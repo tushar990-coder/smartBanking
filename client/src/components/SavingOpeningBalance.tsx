@@ -3,7 +3,7 @@ import axios from 'axios';
 import SearchableSelect from './SearchableSelect';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
 import { useAuth } from '../context/AuthContext';
-import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterArray, safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import {
   Wallet,
@@ -44,7 +44,7 @@ interface CustomerItem extends CustomerOption {
 
 const SavingOpeningBalance: React.FC = () => {
   const obLock = useOpeningBalanceLock();
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const [customers, setCustomers] = useState<CustomerItem[]>(
     () => getCachedMasterArray<CustomerItem>('/api/Customers?lightweight=true')
   );
@@ -168,7 +168,7 @@ const SavingOpeningBalance: React.FC = () => {
     fetchBranches();
     fetchSchemes();
     fetchLedgers();
-    fetchNextAccountNo(formData.branchID || 1);
+    fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId));
     const timer = setTimeout(() => {
       if (!isMountedRef.current) return;
       fetchCustomers();
@@ -221,7 +221,7 @@ const SavingOpeningBalance: React.FC = () => {
 
   const fetchSchemes = async () => {
     try {
-      const activeBranch = formData.branchID || (!isHOUser ? lockedBranchId : null) || user?.branchID || 1;
+      const activeBranch = resolveBranchIdOrFallback(user, formData.branchID, globalBranchId);
       const response = await axios.get(`${API_URL}/SavingSettings/Interest`, { params: { branchId: activeBranch } });
       if (!isMountedRef.current) return;
       const list = filterSchemesForBranch(safeArray(response.data), activeBranch);
@@ -350,7 +350,7 @@ const SavingOpeningBalance: React.FC = () => {
     setSelectedJointCustomerID(null);
 
     setFormData({
-      branchID: account.branchID || user?.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, account.branchID, globalBranchId),
       customerID: account.customerID || 0,
       oldAccountNo: account.oldAccountNo || account.legacyAccountNumber || '',
       settingID: account.savingSchemeID || account.settingID || 0,
@@ -417,7 +417,7 @@ const SavingOpeningBalance: React.FC = () => {
     setConfirmedCustomerID(null);
     setJointHolderCustomerIDs([]);
     setSelectedJointCustomerID(null);
-    const targetBranchId = user?.branchID || formData.branchID || 1;
+    const targetBranchId = resolveBranchIdOrFallback(user, formData.branchID, globalBranchId);
     setFormData({
       ...initialFormState,
       branchID: targetBranchId,

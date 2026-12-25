@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { isHeadOfficeUser } from '../utils/branchAccess';
+import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
 import {
   Trash2,
@@ -115,7 +115,7 @@ interface VoucherPostingProps {
 }
 
 const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [selectedVouchers, setSelectedVouchers] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
@@ -191,7 +191,7 @@ const VoucherPosting: React.FC<VoucherPostingProps> = ({ onNavigate }) => {
     const globalBranchStr = localStorage.getItem('globalBranchId');
     const isHO = isHeadOfficeUser(user);
     if (!isHO) {
-      params.set('branchId', String(user?.branchID || 1));
+      params.set('branchId', String(resolveWriteBranchId(user, globalBranchId)));
       return `?${params.toString()}`;
     }
     if (globalBranchStr && globalBranchStr !== 'all') {

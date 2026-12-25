@@ -29,6 +29,7 @@ import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -82,7 +83,7 @@ const InvestmentSchemeMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -271,7 +272,6 @@ const InvestmentSchemeMaster: React.FC = () => {
     });
     fetchNextSchemeCode();
     setError('');
-    setSuccess('');
   };
 
   const handleEdit = (scheme: InvestmentScheme) => {
@@ -306,7 +306,6 @@ const InvestmentSchemeMaster: React.FC = () => {
       tdsLedgerID: scheme.tdsLedgerID || 0
     });
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -322,7 +321,6 @@ const InvestmentSchemeMaster: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.investmentInstitutionID || Number(formData.investmentInstitutionID) === 0) {
       setError('कृपया गुंतवणूक संस्था किंवा बँक निवडा.');
@@ -386,10 +384,16 @@ const InvestmentSchemeMaster: React.FC = () => {
           ...payload,
           schemeID: editId
         });
-        setSuccess('गुंतवणूक योजना यशस्वीरीत्या अद्ययावत (Updated) झाली!');
+        setSaveSuccessModal({
+          title: 'गुंतवणूक योजना अद्ययावत!',
+          subtitle: 'गुंतवणूक योजना यशस्वीरीत्या अद्ययावत (Updated) झाली!',
+        });
       } else {
         await axios.post(`${API_URL}/InvestmentSchemes`, payload);
-        setSuccess('नवीन गुंतवणूक योजना यशस्वीरीत्या सेव्ह (Saved) झाली!');
+        setSaveSuccessModal({
+          title: 'नवीन गुंतवणूक योजना सेव्ह!',
+          subtitle: 'नवीन गुंतवणूक योजना यशस्वीरीत्या सेव्ह (Saved) झाली!',
+        });
       }
 
       invalidateApiCache('/api/investmentschemes');
@@ -422,7 +426,10 @@ const InvestmentSchemeMaster: React.FC = () => {
     if (!window.confirm('तुम्हाला खरोखर ही गुंतवणूक योजना काढून टाकायची आहे का?')) return;
     try {
       await axios.delete(`${API_URL}/InvestmentSchemes/${sId}`);
-      setSuccess('गुंतवणूक योजना यशस्वीरीत्या काढून टाकली!');
+      setSaveSuccessModal({
+        title: 'गुंतवणूक योजना काढली!',
+        subtitle: 'गुंतवणूक योजना यशस्वीरीत्या काढून टाकली!',
+      });
       fetchSchemes();
       if (editId === sId) resetForm();
     } catch (err: any) {
@@ -611,14 +618,6 @@ const InvestmentSchemeMaster: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -1377,6 +1376,11 @@ const InvestmentSchemeMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

@@ -9,6 +9,7 @@ namespace Bhisi.Api.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
+    [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin")]
     public class SystemUpdateController : ControllerBase
     {
         private readonly ISystemUpdateService _updateService;

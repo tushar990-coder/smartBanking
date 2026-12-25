@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
@@ -12,6 +13,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class LockerAllotmentsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -25,6 +28,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetLockerAllotments([FromQuery] int? branchId, [FromQuery] string? status, [FromQuery] string? searchTerm, [FromQuery] int? customerId = null, [FromQuery] int? memberId = null)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.LockerAllotments
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -36,9 +40,9 @@ namespace Bhisi.Api.Controllers
                 .Include(a => a.LinkedSavingAccount)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(a => a.BranchID == branchId.Value);
+                query = query.Where(a => a.BranchID == effBranch.Value);
             }
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             if (sessionCutoffEnd.HasValue)
@@ -138,6 +142,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर वाटप नोंद आढळली नाही." });
             }
+            if (!User.CanAccessBranch(a.BranchID)) return Forbid();
 
             var visits = await _context.LockerVisitRegisters
                 .AsNoTracking()
@@ -210,6 +215,8 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest(new { message = "निवडलेला लॉकर सापडला नाही." });
             }
+            if (!User.CanAccessBranch(locker.BranchID)) return Forbid();
+            dto.BranchID = User.ResolveRequiredBranchId(dto.BranchID > 0 ? dto.BranchID : locker.BranchID);
 
             if (locker.Status != "Available")
             {
@@ -471,6 +478,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर वाटप खाते सापडले नाही." });
             }
+            if (!User.CanAccessBranch(existing.BranchID)) return Forbid();
 
             existing.JointMember1_ID = dto.JointMember1_ID;
             existing.JointMember2_ID = dto.JointMember2_ID;
@@ -502,6 +510,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "व्हाउचर सापडले नाही." });
             }
+            if (!User.CanAccessBranch(voucher.BranchID)) return Forbid();
 
             var allotment = await _context.LockerAllotments
                 .AsNoTracking()

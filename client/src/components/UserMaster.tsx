@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { getStoredAuthToken } from '../utils/authStorage';
 import {
   Users, RefreshCw, CheckCircle2, ShieldCheck, ShieldAlert, Lock,
   Unlock, KeyRound, Edit2, Plus, RotateCcw, CheckSquare, Layers,
@@ -7,6 +6,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { isSuperAdminRole, isAdminOrSuperAdminRole } from '../utils/permissionUtils';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import api from '../utils/api';
 
 interface Role {
   roleID: number;
@@ -88,7 +89,7 @@ export default function UserMaster() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const currentRole = currentUser?.roleName || currentUser?.role || '';
   const callerIsSuperAdmin = isSuperAdminRole(currentRole);
@@ -115,30 +116,18 @@ export default function UserMaster() {
     fetchBranches();
   }, []);
 
-  const getAuthHeaders = (): HeadersInit => {
-    const token = getStoredAuthToken();
-    if (token) {
-      return {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      };
-    }
-    return { 'Content-Type': 'application/json' };
-  };
-
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/Users', { headers: getAuthHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        setUsers(Array.isArray(data) ? data : []);
-      } else if (res.status === 401 || res.status === 403) {
+      const res = await api.get('/api/Users');
+      setUsers(Array.isArray(res.data) ? res.data : []);
+    } catch (err: any) {
+      if (err?.response?.status === 401 || err?.response?.status === 403) {
         setError('तुम्हाला युजर व्यवस्थापन पाहण्याचा अधिकार नाही (Unauthorized / Access Denied).');
+      } else {
+        console.error('Failed to fetch users', err);
+        setError('सर्व्हरशी संपर्क साधताना त्रुटी आली.');
       }
-    } catch (err) {
-      console.error('Failed to fetch users', err);
-      setError('सर्व्हरशी संपर्क साधताना त्रुटी आली.');
     } finally {
       setLoading(false);
     }
@@ -146,11 +135,8 @@ export default function UserMaster() {
 
   const fetchRoles = async () => {
     try {
-      const res = await fetch('/api/Users/Roles', { headers: getAuthHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        setRoles(Array.isArray(data) ? data : []);
-      }
+      const res = await api.get('/api/Users/Roles');
+      setRoles(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       console.error('Failed to fetch roles', err);
     }
@@ -158,13 +144,11 @@ export default function UserMaster() {
 
   const fetchBranches = async () => {
     try {
-      const res = await fetch('/api/Branches', { headers: getAuthHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        setBranches(Array.isArray(data) ? data : []);
-        if (data.length > 0) {
-          setFormData(prev => prev.defaultBranchID ? prev : { ...prev, defaultBranchID: data[0].branchID.toString() });
-        }
+      const res = await api.get('/api/Branches');
+      const data = Array.isArray(res.data) ? res.data : [];
+      setBranches(data);
+      if (data.length > 0) {
+        setFormData(prev => prev.defaultBranchID ? prev : { ...prev, defaultBranchID: data[0].branchID.toString() });
       }
     } catch (err) {
       console.error('Failed to fetch branches', err);
@@ -192,7 +176,6 @@ export default function UserMaster() {
     setIsEditing(false);
     setShowForm(false);
     setError('');
-    setSuccessMsg('');
   };
 
   const handleAddNew = (preselectSuperAdmin = false) => {
@@ -211,7 +194,6 @@ export default function UserMaster() {
     });
     setIsEditing(false);
     setError('');
-    setSuccessMsg('');
     setShowForm(true);
 
     setTimeout(() => {
@@ -229,7 +211,6 @@ export default function UserMaster() {
     }
 
     setError('');
-    setSuccessMsg('');
     setFormData({
       userID: target.userID,
       username: target.username,
@@ -271,7 +252,6 @@ export default function UserMaster() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccessMsg('');
 
     if (!formData.roleID) {
       setError('कृपया युजरसाठी वैध प्रवेश अधिकार रोल (Role) निवडा.');
@@ -293,45 +273,31 @@ export default function UserMaster() {
 
     try {
       const url = isEditing ? `/api/Users/${formData.userID}` : '/api/Users';
-      const method = isEditing ? 'PUT' : 'POST';
-
-      const res = await fetch(url, {
-        method,
-        headers: getAuthHeaders(),
-        body: JSON.stringify(payload)
-      });
-
-      if (!res.ok) {
-        let errText = 'ऑपरेशन अयशस्वी झाले.';
-        try {
-          const text = await res.text();
-          if (text) {
-            try {
-              const json = JSON.parse(text);
-              errText = json.message || json.title || (typeof json === 'string' ? json : text);
-            } catch {
-              errText = text;
-            }
-          }
-        } catch {}
-        throw new Error(errText);
+      if (isEditing) {
+        await api.put(url, payload);
+      } else {
+        await api.post(url, payload);
       }
 
-      setSuccessMsg(
-        isEditing
+      setSaveSuccessModal({
+        title: isEditing ? 'युजर माहिती अपडेट झाली!' : 'नवीन युजर तयार झाला!',
+        subtitle: isEditing
           ? 'युजर माहिती व रोल यशस्वीरित्या अपडेट केला!'
-          : "नवीन युजर तयार केला! (डिफॉल्ट पासवर्ड: 'Welcome@123')"
-      );
+          : 'नवीन युजर यशस्वीरित्या तयार केला!',
+        badges: !isEditing ? [{ label: 'डिफॉल्ट पासवर्ड', value: 'Welcome@123', tone: 'emerald' }] : undefined,
+      });
       await fetchUsers();
       await fetchRoles();
 
       if (!isEditing) {
-        setTimeout(resetForm, 2500);
-      } else {
-        setTimeout(() => setSuccessMsg(''), 3000);
+        resetForm();
       }
     } catch (err: any) {
-      setError(err.message || 'युजर सेव्ह करताना त्रुटी आली.');
+      const data = err?.response?.data;
+      const errText = typeof data === 'string'
+        ? data
+        : (data?.message || data?.title || err?.message || 'युजर सेव्ह करताना त्रुटी आली.');
+      setError(errText);
     } finally {
       setLoading(false);
     }
@@ -356,19 +322,17 @@ export default function UserMaster() {
     }
 
     try {
-      const res = await fetch(`/api/Users/${id}/reset-password`, {
-        method: 'POST',
-        headers: getAuthHeaders()
+      await api.post(`/api/Users/${id}/reset-password`);
+      setSaveSuccessModal({
+        title: 'पासवर्ड रिसेट यशस्वी!',
+        subtitle: `'${targetUser.username}' चा पासवर्ड रिसेट यशस्वी झाला!`,
+        badges: [{ label: 'नवीन पासवर्ड', value: 'Welcome@123', tone: 'emerald' }],
       });
-      if (res.ok) {
-        alert('पासवर्ड रिसेट यशस्वी झाला! नवीन पासवर्ड: Welcome@123');
-        fetchUsers();
-      } else {
-        const errText = await res.text();
-        alert(errText || 'पासवर्ड रिसेट करताना त्रुटी आली.');
-      }
-    } catch {
-      alert('सर्व्हरशी संपर्क साधताना त्रुटी आली.');
+      fetchUsers();
+    } catch (err: any) {
+      const data = err?.response?.data;
+      const errText = typeof data === 'string' ? data : (data?.message || 'पासवर्ड रिसेट करताना त्रुटी आली.');
+      alert(errText);
     }
   };
 
@@ -392,19 +356,16 @@ export default function UserMaster() {
     }
 
     try {
-      const res = await fetch(`/api/Users/${id}/toggle-lock`, {
-        method: 'POST',
-        headers: getAuthHeaders()
+      await api.post(`/api/Users/${id}/toggle-lock`);
+      setSaveSuccessModal({
+        title: currentStatus ? 'अकाउंट अनलॉक झाले!' : 'अकाउंट लॉक झाले!',
+        subtitle: `'${targetUser.username}' अकाउंट यशस्वीरित्या ${currentStatus ? 'अनलॉक' : 'लॉक'} केले!`,
       });
-      if (res.ok) {
-        alert(`अकाउंट यशस्वीरित्या ${currentStatus ? 'अनलॉक' : 'लॉक'} केले!`);
-        fetchUsers();
-      } else {
-        const errText = await res.text();
-        alert(errText || `अकाउंट ${action} करताना त्रुटी आली.`);
-      }
-    } catch {
-      alert('सर्व्हरशी संपर्क साधताना त्रुटी आली.');
+      fetchUsers();
+    } catch (err: any) {
+      const data = err?.response?.data;
+      const errText = typeof data === 'string' ? data : (data?.message || `अकाउंट ${action} करताना त्रुटी आली.`);
+      alert(errText);
     }
   };
 
@@ -604,16 +565,6 @@ export default function UserMaster() {
       </div>
 
       {/* Messages */}
-      {successMsg && (
-        <div className="mb-2.5 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-sm text-xs font-bold flex justify-between items-center shadow-2xs">
-          <div className="flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>{successMsg}</span>
-          </div>
-          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 font-bold cursor-pointer">✕</button>
-        </div>
-      )}
-
       {error && (
         <div className="mb-2.5 p-2 bg-red-50 text-red-800 border border-red-300 rounded-sm text-xs font-bold flex justify-between items-center shadow-2xs">
           <div className="flex items-center gap-1.5">
@@ -965,6 +916,11 @@ export default function UserMaster() {
           </table>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

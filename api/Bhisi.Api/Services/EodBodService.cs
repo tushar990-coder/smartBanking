@@ -14,7 +14,34 @@ namespace Bhisi.Api.Services
         Task<(bool IsSuccess, string Message)> UnlockDayAsync(int branchId, int adminUserId, string reason);
         Task<(bool IsSuccess, string Message)> InitializeGoLiveDateAsync(int branchId, DateTime goLiveDate, int adminUserId, string reason);
         Task<object> GetEodStatusAsync(int branchId);
+        Task<object> GetAllBranchesEodMonitorAsync();
         Task<IEnumerable<EodBatchProcessLog>> GetEodLogsAsync(int branchId, DateTime? businessDate = null);
+    }
+
+    public sealed class BranchEodStatusSnapshot
+    {
+        public int BranchID { get; set; }
+        public string BranchCode { get; set; } = string.Empty;
+        public string BranchName { get; set; } = string.Empty;
+        public string BranchType { get; set; } = "Branch";
+        public DateTime BusinessDate { get; set; }
+        public DateTime NextSequentialDate { get; set; }
+        public bool IsDayClosed { get; set; }
+        public DateTime? LastClosedDate { get; set; }
+        public bool IsLastClosedDateInClosedFy { get; set; }
+        public string? LastClosedDateFyCode { get; set; }
+        public bool IsFirstTimeEod { get; set; }
+        public int UnpostedVouchers { get; set; }
+        public decimal TransferDebit { get; set; }
+        public decimal TransferCredit { get; set; }
+        public decimal TransferDifference { get; set; }
+        public bool IsTransferMatched { get; set; }
+        public Ledger? PrimaryCashLedger { get; set; }
+        public decimal OpeningCash { get; set; }
+        public decimal TodayReceipts { get; set; }
+        public decimal TodayPayments { get; set; }
+        public decimal ClosingCash { get; set; }
+        public bool IsCashPositiveAndTallied { get; set; }
     }
 
     public class EodBodService : IEodBodService
@@ -119,7 +146,7 @@ namespace Bhisi.Api.Services
             return (businessDate.Date, lastClosedDate, oldestUnclosedRecord.IsDayClosed, oldestUnclosedRecord);
         }
 
-        public async Task<object> GetEodStatusAsync(int branchId)
+        private async Task<BranchEodStatusSnapshot> GetEodStatusSnapshotAsync(int branchId)
         {
             var branch = await _context.Branches.AsNoTracking().FirstOrDefaultAsync(b => b.BranchID == branchId);
             string branchName = branch?.BranchName ?? $"Branch {branchId}";
@@ -268,8 +295,12 @@ namespace Bhisi.Api.Services
                 }
             }
 
-            return new
+            return new BranchEodStatusSnapshot
             {
+                BranchID = branchId,
+                BranchCode = branch?.BranchCode ?? branchId.ToString("D3"),
+                BranchName = branchName,
+                BranchType = branch?.BranchType ?? "Branch",
                 BusinessDate = businessDate,
                 NextSequentialDate = businessDate.AddDays(1),
                 IsDayClosed = resolved.IsDayClosed,
@@ -278,25 +309,216 @@ namespace Bhisi.Api.Services
                 LastClosedDateFyCode = lastClosedDateFyCode,
                 IsFirstTimeEod = isFirstTimeEod,
                 UnpostedVouchers = unpostedCount,
+                TransferDebit = transferDr,
+                TransferCredit = transferCr,
+                TransferDifference = Math.Abs(transferDr - transferCr),
+                IsTransferMatched = transferTallyOk,
+                PrimaryCashLedger = primaryCashLedger,
+                OpeningCash = openingCash,
+                TodayReceipts = totalTodayReceipts,
+                TodayPayments = totalTodayPayments,
+                ClosingCash = closingCash,
+                IsCashPositiveAndTallied = isCashPositiveAndTallied
+            };
+        }
+
+        public async Task<object> GetEodStatusAsync(int branchId)
+        {
+            var s = await GetEodStatusSnapshotAsync(branchId);
+            return new
+            {
+                BusinessDate = s.BusinessDate,
+                NextSequentialDate = s.NextSequentialDate,
+                IsDayClosed = s.IsDayClosed,
+                LastClosedDate = s.LastClosedDate,
+                IsLastClosedDateInClosedFy = s.IsLastClosedDateInClosedFy,
+                LastClosedDateFyCode = s.LastClosedDateFyCode,
+                IsFirstTimeEod = s.IsFirstTimeEod,
+                UnpostedVouchers = s.UnpostedVouchers,
                 TransferTally = new
                 {
-                    Debit = transferDr,
-                    Credit = transferCr,
-                    Difference = Math.Abs(transferDr - transferCr),
-                    IsMatched = transferTallyOk
+                    Debit = s.TransferDebit,
+                    Credit = s.TransferCredit,
+                    Difference = s.TransferDifference,
+                    IsMatched = s.IsTransferMatched
                 },
                 CashTally = new
                 {
-                    BranchID = branchId,
-                    BranchName = branchName,
-                    PrimaryCashLedger = primaryCashLedger != null ? new { primaryCashLedger.LedgerID, primaryCashLedger.LedgerName, primaryCashLedger.LedgerCode } : null,
-                    Opening = openingCash,
-                    TodayReceipts = totalTodayReceipts,
-                    TodayPayments = totalTodayPayments,
-                    Closing = closingCash,
-                    IsPositive = isCashPositiveAndTallied,
-                    IsTallied = isCashPositiveAndTallied
+                    BranchID = s.BranchID,
+                    BranchName = s.BranchName,
+                    PrimaryCashLedger = s.PrimaryCashLedger != null ? new { s.PrimaryCashLedger.LedgerID, s.PrimaryCashLedger.LedgerName, s.PrimaryCashLedger.LedgerCode } : null,
+                    Opening = s.OpeningCash,
+                    TodayReceipts = s.TodayReceipts,
+                    TodayPayments = s.TodayPayments,
+                    Closing = s.ClosingCash,
+                    IsPositive = s.IsCashPositiveAndTallied,
+                    IsTallied = s.IsCashPositiveAndTallied
                 }
+            };
+        }
+
+        public async Task<object> GetAllBranchesEodMonitorAsync()
+        {
+            var branches = await _context.Branches
+                .AsNoTracking()
+                .Where(b => b.IsActive)
+                .OrderBy(b => b.BranchID)
+                .ToListAsync();
+
+            // Gather all active IBT ledgers once (matching IbtReconciliationMatrix + Branch.DefaultIbtLedgerID)
+            var ibtLedgerIds = (await _context.Ledgers
+                .AsNoTracking()
+                .Where(l => l.IsActive &&
+                            (l.LedgerName.Contains("आंतर-शाखा") ||
+                             l.LedgerName.Contains("IBT") ||
+                             l.LedgerName.Contains("Inter-Branch") ||
+                             l.LedgerCode == Helpers.IbtLedgerHelper.StandardIbtLedgerCode))
+                .Select(l => l.LedgerID)
+                .ToListAsync())
+                .ToHashSet();
+
+            foreach (var b in branches)
+            {
+                if (b.DefaultIbtLedgerID.HasValue && b.DefaultIbtLedgerID.Value > 0)
+                {
+                    ibtLedgerIds.Add(b.DefaultIbtLedgerID.Value);
+                }
+            }
+
+            var snapshots = new List<(BranchEodStatusSnapshot Snapshot, decimal IbtNetPosition)>();
+
+            foreach (var b in branches)
+            {
+                var snap = await GetEodStatusSnapshotAsync(b.BranchID);
+                decimal ibtNet = 0m;
+
+                if (ibtLedgerIds.Count > 0)
+                {
+                    DateTime dayEnd = snap.BusinessDate.Date.AddDays(1);
+                    var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(_context, snap.BusinessDate.Date, branchId: b.BranchID);
+                    int baselineFyId = fyBaseline.BaselineFinancialYearId;
+
+                    var ibtObs = await _context.BranchLedgerOpeningBalances
+                        .AsNoTracking()
+                        .Where(ob => ob.BranchID == b.BranchID &&
+                                     ibtLedgerIds.Contains(ob.LedgerID) &&
+                                     (baselineFyId == 0 || ob.FinancialYearID == baselineFyId))
+                        .ToListAsync();
+
+                    decimal ibtOb = ibtObs.Sum(ob => ob.OpeningBalanceType == "Dr" ? ob.OpeningBalance : -ob.OpeningBalance);
+
+                    var ibtQuery = _context.VoucherDetails
+                        .AsNoTracking()
+                        .Where(vd => ibtLedgerIds.Contains(vd.LedgerID) &&
+                                     vd.Voucher != null &&
+                                     vd.Voucher.Status == "Approved" &&
+                                     vd.Voucher.BranchID == b.BranchID &&
+                                     vd.Voucher.VoucherDate < dayEnd);
+
+                    if (fyBaseline.BaselineStartDate.HasValue)
+                    {
+                        ibtQuery = ibtQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
+                    }
+
+                    decimal ibtDr = await ibtQuery.Where(vd => vd.DrCr == "Dr").SumAsync(vd => (decimal?)vd.Amount) ?? 0m;
+                    decimal ibtCr = await ibtQuery.Where(vd => vd.DrCr == "Cr").SumAsync(vd => (decimal?)vd.Amount) ?? 0m;
+                    ibtNet = Math.Round(ibtOb + ibtDr - ibtCr, 2);
+                }
+
+                snapshots.Add((snap, ibtNet));
+            }
+
+            DateTime maxBusinessDate = snapshots.Count > 0
+                ? snapshots.Max(x => x.Snapshot.BusinessDate.Date)
+                : new BusinessDateGuardService(_context).GetIstToday();
+
+            int closedCount = 0;
+            int readyToCloseCount = 0;
+            int pendingVouchersBranchesCount = 0;
+            int laggingBranchesCount = 0;
+            int tallyIssueBranchesCount = 0;
+
+            var branchRows = new List<object>();
+            foreach (var (s, ibtNet) in snapshots)
+            {
+                int lagDays = Math.Max(0, (maxBusinessDate.Date - s.BusinessDate.Date).Days);
+                string healthStatus;
+                if (s.IsDayClosed)
+                {
+                    healthStatus = "Closed";
+                    closedCount++;
+                }
+                else if (!s.IsCashPositiveAndTallied || !s.IsTransferMatched)
+                {
+                    healthStatus = "TallyIssue";
+                    tallyIssueBranchesCount++;
+                }
+                else if (lagDays > 0)
+                {
+                    healthStatus = "Lagging";
+                    laggingBranchesCount++;
+                }
+                else if (s.UnpostedVouchers > 0)
+                {
+                    healthStatus = "PendingVouchers";
+                    pendingVouchersBranchesCount++;
+                }
+                else
+                {
+                    healthStatus = "ReadyToClose";
+                    readyToCloseCount++;
+                }
+
+                branchRows.Add(new
+                {
+                    branchID = s.BranchID,
+                    branchCode = s.BranchCode,
+                    branchName = s.BranchName,
+                    branchType = s.BranchType,
+                    businessDate = s.BusinessDate,
+                    lastClosedDate = s.LastClosedDate,
+                    isDayClosed = s.IsDayClosed,
+                    lagDays,
+                    unpostedVouchers = s.UnpostedVouchers,
+                    openingCash = Math.Round(s.OpeningCash, 2),
+                    todayReceipts = Math.Round(s.TodayReceipts, 2),
+                    todayPayments = Math.Round(s.TodayPayments, 2),
+                    closingCash = Math.Round(s.ClosingCash, 2),
+                    transferDifference = Math.Round(s.TransferDifference, 2),
+                    isCashTallied = s.IsCashPositiveAndTallied,
+                    isTransferTallied = s.IsTransferMatched,
+                    ibtNetPosition = ibtNet,
+                    healthStatus
+                });
+            }
+
+            decimal totalOpeningCash = Math.Round(snapshots.Sum(x => x.Snapshot.OpeningCash), 2);
+            decimal totalTodayReceipts = Math.Round(snapshots.Sum(x => x.Snapshot.TodayReceipts), 2);
+            decimal totalTodayPayments = Math.Round(snapshots.Sum(x => x.Snapshot.TodayPayments), 2);
+            decimal totalClosingCash = Math.Round(snapshots.Sum(x => x.Snapshot.ClosingCash), 2);
+            decimal totalIbtNet = Math.Round(snapshots.Sum(x => x.IbtNetPosition), 2);
+
+            return new
+            {
+                summary = new
+                {
+                    totalBranches = snapshots.Count,
+                    closedCount,
+                    readyToCloseCount,
+                    pendingVouchersBranchesCount,
+                    laggingBranchesCount,
+                    tallyIssueBranchesCount,
+                    totalUnpostedVouchers = snapshots.Sum(x => x.Snapshot.UnpostedVouchers),
+                    totalOpeningCash,
+                    totalTodayReceipts,
+                    totalTodayPayments,
+                    totalClosingCash,
+                    totalIbtNet,
+                    isIbtTallied = Math.Abs(totalIbtNet) < 0.01m,
+                    maxBusinessDate,
+                    generatedAt = DateTime.Now
+                },
+                branches = branchRows
             };
         }
 

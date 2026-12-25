@@ -105,6 +105,18 @@ export default function PigmyAgentMaster() {
 
   const formContainerRef = useRef<HTMLDivElement>(null);
   const agentNameInputRef = useRef<HTMLInputElement>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
   
   const [customers, setCustomers] = useState<any[]>([]);
 
@@ -121,8 +133,17 @@ export default function PigmyAgentMaster() {
   });
 
   const showToast = (msg: string) => {
+    if (!isMountedRef.current) return;
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4500);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) {
+        setToastMessage(null);
+      }
+      toastTimerRef.current = null;
+    }, 4500);
   };
 
   const getAgentId = (agent: PigmyAgent): number => {
@@ -137,6 +158,7 @@ export default function PigmyAgentMaster() {
   const fetchBranches = async () => {
     try {
       const response = await axios.get('/api/Branches');
+      if (!isMountedRef.current) return;
       if (response.data) {
         setBranches(response.data);
         if (response.data.length > 0) {
@@ -154,6 +176,7 @@ export default function PigmyAgentMaster() {
   const fetchCustomers = async () => {
     try {
       const response = await axios.get('/api/Customers?lightweight=true');
+      if (!isMountedRef.current) return;
       if (response.data) {
         setCustomers(response.data);
       }
@@ -169,6 +192,7 @@ export default function PigmyAgentMaster() {
         axios.get('/api/PigmyAgents'),
         axios.get('/api/PigmyAgents/next-id')
       ]);
+      if (!isMountedRef.current) return;
 
       let loadedAgents: PigmyAgent[] = [];
       if (agentsRes.data) {
@@ -186,9 +210,9 @@ export default function PigmyAgentMaster() {
       }
     } catch (error) {
       console.error('Failed to fetch agents', error);
-      showToast('सर्व्हरशी संपर्क होऊ शकला नाही.');
+      if (isMountedRef.current) showToast('सर्व्हरशी संपर्क होऊ शकला नाही.');
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) setLoading(false);
     }
   };
 

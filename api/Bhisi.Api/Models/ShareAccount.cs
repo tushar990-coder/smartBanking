@@ -10,6 +10,8 @@ namespace Bhisi.Api.Models
         [Key]
         public int ShareAccountId { get; set; }
 
+        public int? BranchID { get; set; }
+
         [Required]
         [MaxLength(20)]
         public string AccountNo { get; set; } = string.Empty;

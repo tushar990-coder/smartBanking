@@ -35,6 +35,18 @@ namespace Bhisi.Api.Controllers
             _eodBodService = eodBodService;
         }
 
+        [HttpGet("all-branches-monitor")]
+        public async Task<IActionResult> GetAllBranchesMonitor()
+        {
+            if (!User.IsHeadOfficeAdmin())
+            {
+                return StatusCode(403, new { Message = "सर्व शाखांचे EOD व रोख नियंत्रण पॅनेल केवळ मुख्य कार्यालय (HO Admin) साठी उपलब्ध आहे." });
+            }
+
+            var data = await _eodBodService.GetAllBranchesEodMonitorAsync();
+            return Ok(data);
+        }
+
         [HttpGet("status/{branchId}")]
         public async Task<IActionResult> GetStatus(int branchId)
         {

@@ -27,6 +27,7 @@ import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -142,7 +143,7 @@ export default function PigmySchemeMaster() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [showListModal, setShowListModal] = useState(false);
 
@@ -264,7 +265,6 @@ export default function PigmySchemeMaster() {
     setEditSchemeId(null);
     setAllowManualCode(false);
     setError('');
-    setSuccess('');
   };
 
   const handleEdit = (scheme: PigmyScheme) => {
@@ -310,7 +310,6 @@ export default function PigmySchemeMaster() {
     setEditSchemeId(sId);
     setAllowManualCode(false);
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -533,7 +532,10 @@ export default function PigmySchemeMaster() {
       setSaving(true);
       await axios.delete(`/api/PigmySchemes/${schemeId}`);
       invalidateApiCache('/api/PigmySchemes');
-      setSuccess(`पिग्मी योजना '${schemeName}' यशस्वीरीत्या हटवली!`);
+      setSaveSuccessModal({
+        title: 'पिग्मी योजना हटवली!',
+        subtitle: `पिग्मी योजना '${schemeName}' यशस्वीरीत्या हटवली!`,
+      });
       const updatedList = schemes.filter((s) => getSchemeId(s) !== schemeId);
       setSchemes(updatedList);
       if (isEditMode && editSchemeId === schemeId) {
@@ -554,7 +556,6 @@ export default function PigmySchemeMaster() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.schemeName.trim()) {
       setError('कृपया योजनेचे नाव प्रविष्ट करा.');
@@ -695,8 +696,12 @@ export default function PigmySchemeMaster() {
       }
 
       invalidateApiCache('/api/PigmySchemes');
+      const wasEdit = isEditMode;
       resetForm();
-      setSuccess(msg);
+      setSaveSuccessModal({
+        title: wasEdit ? 'पिग्मी योजना अद्ययावत!' : 'नवीन पिग्मी योजना सेव्ह!',
+        subtitle: msg,
+      });
       fetchSchemesAndLedgers();
     } catch (err: any) {
       console.error('Error saving Pigmy scheme:', err);
@@ -930,14 +935,6 @@ export default function PigmySchemeMaster() {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="p-2.5 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -1669,6 +1666,11 @@ export default function PigmySchemeMaster() {
       )}
 
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

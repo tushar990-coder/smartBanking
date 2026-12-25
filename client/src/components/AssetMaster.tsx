@@ -33,6 +33,7 @@ import {
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { RawLedgerItem } from '../utils/bankLedgerUtils';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Asset {
   assetID: number;
@@ -78,7 +79,7 @@ const AssetMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [syncingGl, setSyncingGl] = useState(false);
   
   // Selection/Timeline
@@ -332,7 +333,7 @@ const AssetMaster: React.FC = () => {
 
   const handleAddOpeningSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(''); setSuccess('');
+    setError('');
     if (!openingData.categoryID) {
       setError('कृपया मालमत्ता वर्ग निवडा. (Please select asset category.)');
       return;
@@ -367,7 +368,11 @@ const AssetMaster: React.FC = () => {
         console.warn("Background GL sync note:", syncErr);
       }
 
-      setSuccess(`एकूण ${qty} मालमत्ता शिल्लक नोंदी यशस्वीरित्या जोडल्या आणि ताळेबंदाशी सिंक केल्या!`);
+      setSaveSuccessModal({
+        title: 'मालमत्ता शिल्लक नोंदी जोडल्या!',
+        subtitle: `एकूण ${qty} मालमत्ता शिल्लक नोंदी यशस्वीरित्या जोडल्या आणि ताळेबंदाशी सिंक केल्या!`,
+        details: [{ label: 'एकूण नोंदी', value: `${qty}` }],
+      });
       setShowAddOpening(false);
       fetchAssets();
       // Reset form
@@ -393,11 +398,14 @@ const AssetMaster: React.FC = () => {
   // Manual GL Balance Sheet Sync
   const handleManualGlSync = async () => {
     setSyncingGl(true);
-    setError(''); setSuccess('');
+    setError('');
     try {
       const bId = branchFilter !== 'all' ? branchFilter : (effectiveBranchId || '');
       const res = await axios.post(`${API_URL}/Assets/sync-opening-balances${bId ? `?branchId=${bId}` : ''}`);
-      setSuccess(res.data?.message || 'डेडस्टॉक सुरुवातीची शिल्लक ताळेबंद (Balance Sheet) व खतावणीशी यशस्वीरीत्या सिंक झाली!');
+      setSaveSuccessModal({
+        title: 'ताळेबंद सिंक पूर्ण!',
+        subtitle: res.data?.message || 'डेडस्टॉक सुरुवातीची शिल्लक ताळेबंद (Balance Sheet) व खतावणीशी यशस्वीरीत्या सिंक झाली!',
+      });
     } catch (err: any) {
       setError(err.response?.data?.message || 'ताळेबंद सिंक करताना त्रुटी आली.');
     } finally {
@@ -409,13 +417,16 @@ const AssetMaster: React.FC = () => {
   const handleAllocate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAsset) return;
-    setError(''); setSuccess('');
+    setError('');
     try {
       await axios.post(`${API_URL}/AssetAllocations`, {
         ...allocateData,
         assetID: selectedAsset.assetID
       });
-      setSuccess('मालमत्ता यशस्वीरित्या वाटप करण्यात आली! (Asset successfully allocated!)');
+      setSaveSuccessModal({
+        title: 'मालमत्ता वाटप पूर्ण!',
+        subtitle: 'मालमत्ता यशस्वीरित्या वाटप करण्यात आली! (Asset successfully allocated!)',
+      });
       fetchAssets();
       selectAsset({ ...selectedAsset, custodian: allocateData.custodianName, location: allocateData.department, branchID: allocateData.allocatedBranchID });
     } catch (err: any) {
@@ -426,7 +437,7 @@ const AssetMaster: React.FC = () => {
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAsset) return;
-    setError(''); setSuccess('');
+    setError('');
     try {
       await axios.post(`${API_URL}/AssetTransfers`, {
         ...transferData,
@@ -434,7 +445,10 @@ const AssetMaster: React.FC = () => {
         fromBranchID: selectedAsset.branchID,
         fromCustodian: selectedAsset.custodian || 'None'
       });
-      setSuccess('मालमत्ता यशस्वीरित्या हस्तांतरित करण्यात आली! (Asset transferred successfully!)');
+      setSaveSuccessModal({
+        title: 'मालमत्ता हस्तांतरित झाली!',
+        subtitle: 'मालमत्ता यशस्वीरित्या हस्तांतरित करण्यात आली! (Asset transferred successfully!)',
+      });
       fetchAssets();
       selectAsset({ ...selectedAsset, branchID: transferData.toBranchID, custodian: transferData.toCustodian, location: 'हस्तांतरित (Transferred)' });
     } catch (err: any) {
@@ -445,13 +459,16 @@ const AssetMaster: React.FC = () => {
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAsset) return;
-    setError(''); setSuccess('');
+    setError('');
     try {
       await axios.post(`${API_URL}/AssetVerifications`, {
         ...verifyData,
         assetID: selectedAsset.assetID
       });
-      setSuccess('तपासणी नोंद यशस्वीरित्या जतन झाली! (Verification log saved!)');
+      setSaveSuccessModal({
+        title: 'तपासणी नोंद जतन झाली!',
+        subtitle: 'तपासणी नोंद यशस्वीरित्या जतन झाली! (Verification log saved!)',
+      });
       fetchAssets();
       let status = selectedAsset.status;
       if (verifyData.physicalStatus === 'Damaged') status = 'Damaged';
@@ -466,7 +483,7 @@ const AssetMaster: React.FC = () => {
   const handleMaintenanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAsset) return;
-    setError(''); setSuccess('');
+    setError('');
     if (maintenanceData.postVoucher) {
       if (!maintenanceData.debitLedgerID) {
         setError('व्हाउचर जोडण्यासाठी खर्च खाते (Debit Expense Ledger) निवडणे आवश्यक आहे.');
@@ -490,7 +507,10 @@ const AssetMaster: React.FC = () => {
         debitLedgerID: maintenanceData.debitLedgerID,
         creditLedgerID: paymentMode === 'Bank' ? maintenanceData.creditLedgerID : null
       });
-      setSuccess('देखभाल नोंद यशस्वीरित्या जतन झाली! (Maintenance log recorded!)');
+      setSaveSuccessModal({
+        title: 'देखभाल नोंद जतन झाली!',
+        subtitle: 'देखभाल नोंद यशस्वीरित्या जतन झाली! (Maintenance log recorded!)',
+      });
       fetchAssetHistory(selectedAsset.assetID);
       // Reset maintenance inputs
       setMaintenanceData({
@@ -512,7 +532,7 @@ const AssetMaster: React.FC = () => {
   const handleDisposeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAsset) return;
-    setError(''); setSuccess('');
+    setError('');
     if (disposeData.postVoucher) {
       if (!disposeData.creditLedgerID || !disposeData.profitLossLedgerID) {
         setError('व्हाउचर नोंदवण्यासाठी मालमत्ता आणि नफा/तोटा खाते आवश्यक आहे.');
@@ -537,7 +557,10 @@ const AssetMaster: React.FC = () => {
         creditLedgerID: disposeData.creditLedgerID,
         profitLossLedgerID: disposeData.profitLossLedgerID
       });
-      setSuccess('मालमत्ता यशस्वीरित्या विल्हेवाट लावण्यात आली! (Asset disposed successfully!)');
+      setSaveSuccessModal({
+        title: 'मालमत्ता विल्हेवाट पूर्ण!',
+        subtitle: 'मालमत्ता यशस्वीरित्या विल्हेवाट लावण्यात आली! (Asset disposed successfully!)',
+      });
       fetchAssets();
       selectAsset({ ...selectedAsset, status: 'Disposed', currentBookValue: 0 });
     } catch (err: any) {
@@ -548,7 +571,7 @@ const AssetMaster: React.FC = () => {
   const handleSingleDepreciationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAsset) return;
-    setError(''); setSuccess('');
+    setError('');
     if (depData.postVoucher && (!depData.debitLedgerID || !depData.creditLedgerID)) {
       setError('घसारा पोस्ट करण्यासाठी आवश्यक लेजर निवडा. (Debit and Credit ledgers required.)');
       return;
@@ -583,7 +606,12 @@ const AssetMaster: React.FC = () => {
         creditLedgerID: depData.creditLedgerID,
         createdBy: 1
       });
-      setSuccess('मालमत्ता घसारा यशस्वीरित्या आकारण्यात आला! (Depreciation successfully charged!)');
+      setSaveSuccessModal({
+        title: 'मालमत्ता घसारा आकारला!',
+        subtitle: 'मालमत्ता घसारा यशस्वीरित्या आकारण्यात आला! (Depreciation successfully charged!)',
+        amountLabel: 'घसारा रक्कम',
+        amountValue: `₹${Number(depData.depreciationAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       fetchAssets();
       selectAsset({
         ...selectedAsset,
@@ -742,15 +770,6 @@ const AssetMaster: React.FC = () => {
             <span>{error}</span>
           </div>
           <button onClick={() => setError('')} className="text-gray-500 hover:text-gray-800 text-xs px-1 font-bold cursor-pointer">✕</button>
-        </div>
-      )}
-      {success && (
-        <div className="p-2.5 rounded-sm mb-3 border font-semibold flex items-center justify-between text-xs bg-emerald-50 text-emerald-900 border-emerald-300 shadow-2xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{success}</span>
-          </div>
-          <button onClick={() => setSuccess('')} className="text-gray-500 hover:text-gray-800 text-xs px-1 font-bold cursor-pointer">✕</button>
         </div>
       )}
 
@@ -1860,6 +1879,11 @@ const AssetMaster: React.FC = () => {
           </div>
         )}
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

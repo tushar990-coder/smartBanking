@@ -1061,8 +1061,10 @@ namespace Bhisi.Api.Controllers
                 ActiveLoans = activeLoans,
                 SchemeLiabilityLedgerId = account.PigmyScheme?.PigmyLiabilityLedgerID,
                 SchemeLiabilityLedgerName = account.PigmyScheme?.PigmyLiabilityLedger?.LedgerName,
-                SchemePrematureDeductionLedgerId = account.PigmyScheme?.PrematureDeductionLedgerID,
-                SchemePrematureDeductionLedgerName = account.PigmyScheme?.PrematureDeductionLedger?.LedgerName,
+                SchemePrematureDeductionLedgerId = account.PigmyScheme?.PrematureDeductionLedgerID ?? account.PigmyScheme?.CommissionExpenseLedgerID,
+                SchemePrematureDeductionLedgerName = account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true
+                    ? account.PigmyScheme?.PrematureDeductionLedger?.LedgerName
+                    : account.PigmyScheme?.CommissionExpenseLedger?.LedgerName,
                 SchemeInterestExpenseLedgerId = account.PigmyScheme?.InterestExpenseLedgerID,
                 SchemeInterestExpenseLedgerName = account.PigmyScheme?.InterestExpenseLedger?.LedgerName,
                 SchemeInterestPayableLedgerId = account.PigmyScheme?.InterestPayableLedgerID,
@@ -1169,8 +1171,10 @@ namespace Bhisi.Api.Controllers
                 ActiveLoans = activeLoans,
                 SchemeLiabilityLedgerId = account.PigmyScheme?.PigmyLiabilityLedgerID,
                 SchemeLiabilityLedgerName = account.PigmyScheme?.PigmyLiabilityLedger?.LedgerName,
-                SchemePrematureDeductionLedgerId = account.PigmyScheme?.PrematureDeductionLedgerID,
-                SchemePrematureDeductionLedgerName = account.PigmyScheme?.PrematureDeductionLedger?.LedgerName,
+                SchemePrematureDeductionLedgerId = account.PigmyScheme?.PrematureDeductionLedgerID ?? account.PigmyScheme?.CommissionExpenseLedgerID,
+                SchemePrematureDeductionLedgerName = account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true
+                    ? account.PigmyScheme?.PrematureDeductionLedger?.LedgerName
+                    : account.PigmyScheme?.CommissionExpenseLedger?.LedgerName,
                 SchemeInterestExpenseLedgerId = account.PigmyScheme?.InterestExpenseLedgerID,
                 SchemeInterestExpenseLedgerName = account.PigmyScheme?.InterestExpenseLedger?.LedgerName,
                 SchemeInterestPayableLedgerId = account.PigmyScheme?.InterestPayableLedgerID,
@@ -1325,12 +1329,13 @@ namespace Bhisi.Api.Controllers
             Ledger liabilityLedger = liabCheck.Ledger;
 
             Ledger? deductionLedger = null;
+            int? defaultSchemeDeductionLedgerId = account.PigmyScheme?.PrematureDeductionLedgerID ?? account.PigmyScheme?.CommissionExpenseLedgerID;
             if (penaltyAmount > 0m)
             {
                 var dedCheck = await PigmySettlementHelper.ValidateDynamicDeductionLedgerAsync(
                     _context,
                     request.DeductionLedgerId,
-                    account.PigmyScheme?.PrematureDeductionLedgerID);
+                    defaultSchemeDeductionLedgerId);
                 if (!dedCheck.IsValid || dedCheck.Ledger == null)
                 {
                     return BadRequest(new { message = dedCheck.ErrorMessage });
@@ -1356,8 +1361,8 @@ namespace Bhisi.Api.Controllers
                 deductionLedger != null &&
                 request.DeductionLedgerId.HasValue &&
                 request.DeductionLedgerId.Value > 0 &&
-                account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true &&
-                deductionLedger.LedgerID != account.PigmyScheme.PrematureDeductionLedgerID.Value;
+                defaultSchemeDeductionLedgerId.HasValue &&
+                deductionLedger.LedgerID != defaultSchemeDeductionLedgerId.Value;
 
             bool isInterestLedgerOverridden = wdrIntPlan.IsLedgerOverridden;
 
@@ -2156,12 +2161,13 @@ namespace Bhisi.Api.Controllers
             Ledger liabilityLedger = liabCheck.Ledger;
 
             Ledger? deductionLedger = null;
+            int? defaultSchemeDeductionLedgerId = account.PigmyScheme?.PrematureDeductionLedgerID ?? account.PigmyScheme?.CommissionExpenseLedgerID;
             if (penaltyAmount > 0m)
             {
                 var dedCheck = await PigmySettlementHelper.ValidateDynamicDeductionLedgerAsync(
                     _context,
                     request.DeductionLedgerId,
-                    account.PigmyScheme?.PrematureDeductionLedgerID);
+                    defaultSchemeDeductionLedgerId);
                 if (!dedCheck.IsValid || dedCheck.Ledger == null)
                 {
                     return BadRequest(new { message = dedCheck.ErrorMessage });
@@ -2187,8 +2193,8 @@ namespace Bhisi.Api.Controllers
                 deductionLedger != null &&
                 request.DeductionLedgerId.HasValue &&
                 request.DeductionLedgerId.Value > 0 &&
-                account.PigmyScheme?.PrematureDeductionLedgerID.HasValue == true &&
-                deductionLedger.LedgerID != account.PigmyScheme.PrematureDeductionLedgerID.Value;
+                defaultSchemeDeductionLedgerId.HasValue &&
+                deductionLedger.LedgerID != defaultSchemeDeductionLedgerId.Value;
 
             bool isInterestLedgerOverridden = cloIntPlan.IsLedgerOverridden;
 

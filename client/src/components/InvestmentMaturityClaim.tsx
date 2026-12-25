@@ -23,6 +23,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface InvestmentAccountItem {
   investmentAccountID: number;
@@ -122,7 +123,7 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [showVoucherPreview, setShowVoucherPreview] = useState(true);
 
   // Mode 1: Maturity state
@@ -312,7 +313,6 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
 
   const handleSelectAccount = (accountId: number) => {
     setError('');
-    setSuccess('');
     setSelectedAccountId(accountId);
     const acc = accounts.find((a) => a.investmentAccountID === accountId);
     if (acc) {
@@ -901,7 +901,6 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!selectedAccount || !settlement) {
       setError('कृपया प्रथम गुंतवणूक मुदत ठेव खाते निवडा.');
@@ -960,9 +959,15 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
           referenceNo: referenceNo.trim() || null,
           narration: narration.trim() || null
         });
-        setSuccess(
-          `✅ ${res.data?.message || 'मुदतपूर्ती यशस्वी!'} ${res.data?.voucherNo ? `(व्हाउचर क्र.: ${res.data.voucherNo})` : ''}`
-        );
+        const voucherNo = String(res.data?.voucherNo || '');
+        const netAmt = Number(settlement.netCashOrBankReceipt || 0);
+        setSaveSuccessModal({
+          title: 'मुदतपूर्ती यशस्वी!',
+          subtitle: res.data?.message || 'मुदतपूर्ती यशस्वी!',
+          badges: voucherNo ? [{ label: 'व्हाउचर क्र.', value: voucherNo, tone: 'emerald' }] : undefined,
+          amountLabel: netAmt > 0 ? 'प्राप्त रक्कम' : undefined,
+          amountValue: netAmt > 0 ? `₹${netAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
       } else if (activeMode === 'premature') {
         if (prePrincipalPaid > selectedAccount.principalAmount) {
           setError('परत मिळालेले मुद्दल हे मूळ गुंतवलेल्या मुद्दलापेक्षा जास्त असू शकत नाही.');
@@ -993,9 +998,15 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
           referenceNo: referenceNo.trim() || null,
           narration: narration.trim() || null
         });
-        setSuccess(
-          `✅ ${res.data?.message || 'मुदतपूर्व मोडणी यशस्वी!'} ${res.data?.voucherNo ? `(व्हाउचर क्र.: ${res.data.voucherNo})` : ''}`
-        );
+        const voucherNo = String(res.data?.voucherNo || '');
+        const netAmt = Number(settlement.netCashOrBankReceipt || 0);
+        setSaveSuccessModal({
+          title: 'मुदतपूर्व मोडणी यशस्वी!',
+          subtitle: res.data?.message || 'मुदतपूर्व मोडणी यशस्वी!',
+          badges: voucherNo ? [{ label: 'व्हाउचर क्र.', value: voucherNo, tone: 'emerald' }] : undefined,
+          amountLabel: netAmt > 0 ? 'प्राप्त रक्कम' : undefined,
+          amountValue: netAmt > 0 ? `₹${netAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
       } else {
         if (renewalType === 'PrincipalOnly' && (renTds || 0) > (renInterestPayout || 0)) {
           setError('फक्त मुद्दल नूतनीकरणामध्ये TDS रक्कम ही प्राप्त व्याज परताव्यापेक्षा जास्त असू शकत नाही.');
@@ -1021,11 +1032,18 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
           referenceNo: referenceNo.trim() || null,
           narration: narration.trim() || null
         });
-        setSuccess(
-          `✅ ${res.data?.message || 'नूतनीकरण यशस्वी!'} ${
-            res.data?.newAccountNo ? `| नवीन खाते: ${res.data.newAccountNo}` : ''
-          } ${res.data?.voucherNo ? `| व्हाउचर: ${res.data.voucherNo}` : ''}`
-        );
+        const voucherNo = String(res.data?.voucherNo || '');
+        const newAccNo = String(res.data?.newAccountNo || '');
+        const badges: OpeningBalanceSuccessModalData['badges'] = [];
+        if (newAccNo) badges.push({ label: 'नवीन खाते', value: newAccNo, tone: 'emerald' });
+        if (voucherNo) badges.push({ label: 'व्हाउचर', value: voucherNo, tone: 'slate' });
+        setSaveSuccessModal({
+          title: 'नूतनीकरण यशस्वी!',
+          subtitle: res.data?.message || 'नूतनीकरण यशस्वी!',
+          badges: badges.length > 0 ? badges : undefined,
+          amountLabel: renewalAmount > 0 ? 'नूतनीकरण रक्कम' : undefined,
+          amountValue: renewalAmount > 0 ? `₹${Number(renewalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
       }
 
       setSelectedAccountId(0);
@@ -1132,18 +1150,6 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
             <span>{error}</span>
           </div>
           <button type="button" onClick={() => setError('')} className="text-red-500 hover:text-red-800 font-bold text-sm cursor-pointer px-1">
-            ×
-          </button>
-        </div>
-      )}
-
-      {success && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs px-3.5 py-2.5 rounded-lg font-semibold flex items-center justify-between gap-2 shadow-2xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{success}</span>
-          </div>
-          <button type="button" onClick={() => setSuccess('')} className="text-emerald-600 hover:text-emerald-900 font-bold text-sm cursor-pointer px-1">
             ×
           </button>
         </div>
@@ -2184,6 +2190,11 @@ const InvestmentMaturityClaim: React.FC<InvestmentMaturityClaimProps> = ({ onNav
           </div>
         )}
       </form>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

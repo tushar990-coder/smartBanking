@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { resolveWriteBranchId } from '../utils/branchAccess';
 import { getStoredAuthToken } from '../utils/authStorage';
 import { 
   X, Headset, Upload, Image as ImageIcon, CheckCircle, Clock, 
@@ -73,7 +74,7 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({ isOpen, 
   const modalRef = useRef<HTMLDivElement>(null);
 
   const currentUserId = user?.userId || user?.userID || 1;
-  const currentBranchId = user?.branchID || 1;
+  const currentBranchId = resolveWriteBranchId(user);
 
   // Cleanup object URLs on unmount
   useEffect(() => {

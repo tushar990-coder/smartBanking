@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { resolveWriteBranchId } from '../utils/branchAccess';
 import axios from 'axios';
 import {
   Search,
@@ -18,6 +19,7 @@ import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { hasPermission } from '../utils/permissionUtils';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface BranchOption {
   branchID: number;
@@ -118,14 +120,14 @@ const fmtDec = (val: number) =>
   Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormProps) {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const canViewSettings = hasPermission(user?.role, 'Settings', 'View');
   const activeBizStr = getBusinessDateStr(user?.businessDate);
 
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [employers, setEmployers] = useState<EmployerOption[]>([]);
 
-  const [branchId, setBranchId] = useState<number>(Number(user?.branchID || 1));
+  const [branchId, setBranchId] = useState<number>(() => resolveWriteBranchId(user, globalBranchId));
   const [employerId, setEmployerId] = useState<number>(0);
   const [demandDate, setDemandDate] = useState<string>(activeBizStr);
   const [onlyBorrowers, setOnlyBorrowers] = useState<boolean>(false);
@@ -145,6 +147,7 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   // Validation popup / banner state
   const [validationReport, setValidationReport] = useState<{
@@ -518,7 +521,13 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
       });
       setLoadedNoticeId(res.data?.demandNoticeId || null);
       setLoadedNoticeNo(res.data?.noticeNumber || '');
-      setSuccessMsg(res.data?.message || 'डिमान्ड यादी यशस्वीरीत्या जतन झाली!');
+      const savedNoticeNo = String(res.data?.noticeNumber || '');
+      setSaveSuccessModal({
+        title: 'डिमान्ड यादी जतन झाली!',
+        subtitle: res.data?.message || 'डिमान्ड यादी यशस्वीरीत्या जतन झाली!',
+        badges: savedNoticeNo ? [{ label: 'नोटीस क्र.', value: savedNoticeNo, tone: 'emerald' }] : undefined,
+        details: [{ label: 'निवडलेले खातेदार', value: `${footerTotals.selectedEmployees} खातेदार` }],
+      });
     } catch (err: any) {
       const msg = err.response?.data;
       setErrorMsg(typeof msg === 'string' ? msg : 'डिमान्ड जतन करताना त्रुटी आली.');
@@ -1720,6 +1729,11 @@ export default function EmployeeDemandForm({ onNavigate }: EmployeeDemandFormPro
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

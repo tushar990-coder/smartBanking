@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AssetDisposalsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -34,6 +38,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<AssetDisposal>>> GetAssetDisposals([FromQuery] int? assetId, [FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.AssetDisposals
                                 .Include(d => d.Asset)
                                 .Include(d => d.Voucher)
@@ -42,9 +47,9 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(d => d.AssetID == assetId.Value);
             }
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(d => d.BranchID == branchId.Value);
+                query = query.Where(d => d.BranchID == effBranch.Value);
             }
             return await query.OrderByDescending(d => d.DisposalDate).ToListAsync();
         }
@@ -63,6 +68,7 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("मालमत्ता सापडली नाही. (Asset not found.)");
             }
+            if (!User.CanAccessBranch(asset.BranchID)) return Forbid();
 
             if (asset.Status == "Disposed")
             {
@@ -70,10 +76,7 @@ namespace Bhisi.Api.Controllers
             }
 
             // Ensure branch context
-            if (request.Disposal.BranchID <= 0)
-            {
-                request.Disposal.BranchID = asset.BranchID;
-            }
+            request.Disposal.BranchID = User.ResolveRequiredBranchId(request.Disposal.BranchID > 0 ? request.Disposal.BranchID : asset.BranchID);
 
             // Auto-resolve branch cash ledger if sale amount > 0 and no debit ledger provided
             if (request.PostVoucher && request.Disposal.SaleAmount > 0 && Helpers.BankLedgerHelper.IsBankPaymentMode(request.PaymentMode)) { var bankCheck = await Helpers.BankLedgerHelper.ValidateBankLedgerAsync(_context, request.DebitLedgerID); if (!bankCheck.IsValid) return BadRequest(bankCheck.ErrorMessage); request.DebitLedgerID = bankCheck.LedgerId; } else if (request.PostVoucher && request.Disposal.SaleAmount > 0 && (!request.DebitLedgerID.HasValue || request.DebitLedgerID.Value <= 0))

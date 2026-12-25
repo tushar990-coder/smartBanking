@@ -5,8 +5,9 @@ import CustomerSearchSelect, { CustomerOption } from './common/CustomerSearchSel
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, invalidateApiCache, filterSchemesForBranch } from '../utils/apiCache';
-import { isHeadOfficeUser } from '../utils/branchAccess';
+import { isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Customer extends Partial<CustomerOption> {
   customerID?: number;
@@ -102,7 +103,7 @@ const buildSavingSchemeLedgers = (iSettings: any[], allLedgersList: Ledger[] = [
 };
 
 const SavingAccountMaster: React.FC = () => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const [accounts, setAccounts] = useState<SavingAccount[]>(() => getCachedMasterData<SavingAccount[]>('/api/SavingAccounts') || []);
   const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers?lightweight=true') || []);
   const [allGlLedgers, setAllGlLedgers] = useState<Ledger[]>(() => getCachedMasterData<Ledger[]>('/api/Ledgers') || []);
@@ -117,6 +118,7 @@ const SavingAccountMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isEditMode, setIsEditMode] = useState(false);
   const [editAccountId, setEditAccountId] = useState<number | null>(null);
@@ -145,7 +147,7 @@ const SavingAccountMaster: React.FC = () => {
       : 0;
     const defSchemeId = defScheme?.settingID || 1;
     return {
-      branchID: user?.branchID || 1,
+      branchID: resolveWriteBranchId(user, globalBranchId),
       customerID: 0,
       ledgerID: defLedgerId, // Default to Saving Deposit control ledger
       savingSchemeID: defSchemeId,
@@ -242,7 +244,7 @@ const SavingAccountMaster: React.FC = () => {
 
   const fetchNextAccountNo = async (bId?: number, sId?: number, signal?: AbortSignal) => {
     try {
-      const selectedBranchId = bId || formData.branchID || 1;
+      const selectedBranchId = resolveBranchIdOrFallback(user, bId || formData.branchID, globalBranchId);
       const selectedSchemeId = sId || formData.savingSchemeID || 1;
       const response = await axios.get(`${API_URL}/SavingAccounts/next-account-no?branchId=${selectedBranchId}&schemeId=${selectedSchemeId}`, { signal });
       if (!isMountedRef.current || signal?.aborted) return;
@@ -332,7 +334,7 @@ const SavingAccountMaster: React.FC = () => {
   ) => {
     try {
       // Load SavingSettings/Interest immediately without waiting for all GL ledgers
-      const interestPromise = axios.get(`${API_URL}/SavingSettings/Interest`, { params: { branchId: formData.branchID || user?.branchID || 1 }, signal }).catch((err) => {
+      const interestPromise = axios.get(`${API_URL}/SavingSettings/Interest`, { params: { branchId: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId) }, signal }).catch((err) => {
         if (isAbortError(err)) throw err;
         return { data: [] };
       });
@@ -490,7 +492,7 @@ const SavingAccountMaster: React.FC = () => {
     const defLedgerId = defScheme ? (defScheme.savingLiabilityLedgerID || defScheme.ledgerID || defScheme.interestExpenseLedgerID || 0) : 0;
     const defSchemeId = defScheme?.settingID || 1;
     setFormData({
-      branchID: user?.branchID || 1,
+      branchID: resolveWriteBranchId(user, globalBranchId),
       customerID: 0,
       ledgerID: defLedgerId,
       savingSchemeID: defSchemeId,
@@ -518,7 +520,7 @@ const SavingAccountMaster: React.FC = () => {
     setAutoAccountNo('');
     setIsEditMode(false);
     setEditAccountId(null);
-    fetchNextAccountNo(user?.branchID || 1, defSchemeId);
+    fetchNextAccountNo(resolveWriteBranchId(user, globalBranchId), defSchemeId);
   };
 
   const handleEdit = (acc: any) => {
@@ -530,7 +532,7 @@ const SavingAccountMaster: React.FC = () => {
       : getTodayDate();
 
     setFormData({
-      branchID: acc.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, acc.branchID, globalBranchId),
       customerID: acc.customerID || 0,
       ledgerID: acc.ledgerID || (ledgers[0]?.ledgerID ?? 0),
       savingSchemeID: acc.savingSchemeID || 1,
@@ -575,14 +577,17 @@ const SavingAccountMaster: React.FC = () => {
     try {
       const response = await axios.delete(`${API_URL}/SavingAccounts/${id}`);
       const successMsg = response.data?.message || 'खाते यशस्वीरित्या डिलीट केले!';
-      setSuccess(successMsg);
+      setSuccess('');
       await fetchAccounts();
       if (isEditMode && editAccountId === id) {
         resetForm();
       } else {
         await fetchNextAccountNo(formData.branchID);
       }
-      alert(`✅ ${successMsg}`);
+      setSaveSuccessModal({
+        title: 'बचत खाते डिलीट केले!',
+        subtitle: successMsg,
+      });
     } catch (err: any) {
       console.error('Delete error', err);
       let errMsg = 'खाते डिलीट करताना त्रुटी आली. (Error deleting account)';
@@ -627,12 +632,31 @@ const SavingAccountMaster: React.FC = () => {
         jointHolderCustomerIDs: formData.accountType === 'Joint' ? jointHolderCustomerIDs : [],
       };
       
+      const custFullName = selectedObj
+        ? [selectedObj.firstName, selectedObj.middleName, selectedObj.lastName].filter(Boolean).join(' ').trim()
+        : '';
+
       if (isEditMode) {
         await axios.put(`${API_URL}/SavingAccounts/${editAccountId}`, payload);
-        alert('बचत खाते यशस्वीरित्या अपडेट केले!');
+        setSaveSuccessModal({
+          title: 'बचत खाते यशस्वीरित्या अपडेट केले!',
+          details: [
+            ...(custFullName ? [{ label: 'खातेदार', value: custFullName }] : []),
+            ...(formData.accountNo ? [{ label: 'खाते क्र.', value: String(formData.accountNo), mono: true }] : []),
+          ],
+        });
       } else {
-        await axios.post(`${API_URL}/SavingAccounts`, payload);
-        alert('बचत खाते यशस्वीरित्या उघडले गेले आहे!');
+        const res = await axios.post(`${API_URL}/SavingAccounts`, payload);
+        const createdNo = res.data?.accountNo || res.data?.AccountNo || formData.accountNo || '';
+        setSaveSuccessModal({
+          title: 'बचत खाते यशस्वीरित्या उघडले!',
+          details: [
+            ...(custFullName ? [{ label: 'खातेदार', value: custFullName }] : []),
+            ...(createdNo ? [{ label: 'खाते क्र.', value: String(createdNo), mono: true }] : []),
+          ],
+          amountLabel: openBalNum > 0 ? 'प्रारंभिक रक्कम' : undefined,
+          amountValue: openBalNum > 0 ? `₹${openBalNum.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
       }
       
       fetchAccounts();
@@ -1546,6 +1570,11 @@ const SavingAccountMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

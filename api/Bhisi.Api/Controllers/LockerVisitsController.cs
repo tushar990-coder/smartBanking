@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
@@ -12,6 +13,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class LockerVisitsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -26,14 +29,15 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<IEnumerable<object>>> GetLockerVisits([FromQuery] int? branchId, [FromQuery] int? allotmentId, [FromQuery] DateTime? fromDate, [FromQuery] DateTime? toDate)
         {
             toDate = Helpers.UserContextExtensions.ResolveReportUpperBoundToday(toDate);
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.LockerVisitRegisters
                 .Include(v => v.Allotment).ThenInclude(a => a!.Locker)
                 .Include(v => v.Allotment).ThenInclude(a => a!.Member)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(v => v.BranchID == branchId.Value);
+                query = query.Where(v => v.BranchID == effBranch.Value);
             }
             if (allotmentId.HasValue && allotmentId.Value > 0)
             {
@@ -88,11 +92,14 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest(new { message = "लॉकर खाते सापडले नाही." });
             }
+            if (!User.CanAccessBranch(allotment.BranchID)) return Forbid();
 
             if (allotment.Status != "Active")
             {
                 return BadRequest(new { message = $"हे लॉकर खाते सक्रिय नाही. स्थिती: {allotment.Status}" });
             }
+
+            dto.BranchID = User.ResolveRequiredBranchId(dto.BranchID > 0 ? dto.BranchID : allotment.BranchID);
 
             var visit = new LockerVisitRegister
             {
@@ -127,6 +134,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "व्हिजिट नोंद सापडली नाही." });
             }
+            if (!User.CanAccessBranch(visit.BranchID)) return Forbid();
 
             visit.TimeOut = string.IsNullOrWhiteSpace(dto.TimeOut) ? DateTime.Now.ToString("hh:mm tt") : dto.TimeOut;
             if (!string.IsNullOrWhiteSpace(dto.Remarks))
@@ -147,6 +155,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "व्हिजिट नोंद सापडली नाही." });
             }
+            if (!User.CanAccessBranch(visit.BranchID)) return Forbid();
 
             _context.LockerVisitRegisters.Remove(visit);
             await _context.SaveChangesAsync();

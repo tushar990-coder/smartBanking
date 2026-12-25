@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { resolveWriteBranchId } from '../utils/branchAccess';
 import axios from 'axios';
 import {
   ShieldCheck,
@@ -76,7 +77,7 @@ const fmtWt = (n?: number | null) =>
   Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
 export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }: LoanDocumentsUploadProps = {}) {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
 
   const [accounts, setAccounts] = useState<LoanAccountMeta[]>([]);
@@ -293,7 +294,7 @@ export default function LoanDocumentsUpload({ onNavigate, initialLoanAccountId }
     setErrorMsg('');
     try {
       const res = await axios.post('/api/GoldCustody/external-lockers', {
-        branchID: Number(user?.branchID || 1),
+        branchID: resolveWriteBranchId(user, globalBranchId),
         institutionID: extLockerForm.institutionID ? Number(extLockerForm.institutionID) : null,
         bankOrSocietyName: extLockerForm.bankOrSocietyName,
         bankBranchName: extLockerForm.bankBranchName,

@@ -4,7 +4,7 @@ import { FileSpreadsheet, Download, Search, Printer, Plus, RefreshCw } from 'luc
 import AddLoanRecoveryExpenseModal from './common/AddLoanRecoveryExpenseModal';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
-import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
+import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
 interface CaseReportItem {
@@ -78,7 +78,7 @@ export default function Sec101LegalReports({
     if (propEffectiveBranch === 'all') return 0;
     if (propBranchId && propBranchId > 0) return propBranchId;
     const eff = getEffectiveBranchId(user, globalBranchId);
-    return typeof eff === 'number' && eff > 0 ? eff : isHOUser ? 0 : user?.branchID || 1;
+    return typeof eff === 'number' && eff > 0 ? eff : isHOUser ? 0 : resolveWriteBranchId(user, globalBranchId);
   });
 
   const [branches, setBranches] = useState<any[]>([]);
@@ -542,7 +542,7 @@ export default function Sec101LegalReports({
       <AddLoanRecoveryExpenseModal
         isOpen={showAddExpenseModal}
         onClose={() => setShowAddExpenseModal(false)}
-        branchId={selectedBranchId > 0 ? selectedBranchId : user?.branchID || 1}
+        branchId={selectedBranchId > 0 ? selectedBranchId : resolveWriteBranchId(user, globalBranchId)}
         onSuccess={async () => {
           await fetchData();
           if (onDataChanged) onDataChanged();

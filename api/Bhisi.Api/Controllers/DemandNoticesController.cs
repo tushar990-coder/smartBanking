@@ -15,6 +15,7 @@ namespace Bhisi.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
+    [EnforceBranchScope]
     public class DemandNoticesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -28,15 +29,16 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetDemandNotices([FromQuery] int? branchId = null, [FromQuery] int? employerId = null)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.DemandNotices
                 .AsNoTracking()
                 .Include(d => d.Employer)
                 .Include(d => d.Branch)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(d => d.BranchId == branchId.Value);
+                query = query.Where(d => d.BranchId == effBranch.Value);
             }
             if (employerId.HasValue && employerId.Value > 0)
             {
@@ -132,6 +134,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound("डिमान्ड नोटीस आढळली नाही.");
             }
+            if (!User.CanAccessBranch(demandNotice.BranchId)) return Forbid();
 
             // Always project live Customer.CIFNo & FullName over historical snapshot
             foreach (var md in demandNotice.MemberDetails)
@@ -166,6 +169,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound("डिमान्ड नोटीस आढळली नाही.");
             }
+            if (!User.CanAccessBranch(notice.BranchId)) return Forbid();
 
             var recoveries = await _context.DemandRecoveries
                 .AsNoTracking()
@@ -967,10 +971,11 @@ namespace Bhisi.Api.Controllers
             int month = demandDate.Month;
             int year = demandDate.Year;
 
+            int resolvedValBranch = User.ResolveRequiredBranchId(request.BranchId > 0 ? request.BranchId : null);
             bool duplicateExists = checkEmployerId > 0 && await _context.DemandNotices
                 .AsNoTracking()
                 .AnyAsync(d => d.EmployerId == checkEmployerId &&
-                               d.BranchId == (request.BranchId > 0 ? request.BranchId : 1) &&
+                               d.BranchId == resolvedValBranch &&
                                d.Month == month &&
                                d.Year == year &&
                                d.Status != "Cancelled" &&
@@ -1164,7 +1169,7 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("जतन करण्यासाठी किमान एक खातेदार निवडणे आवश्यक आहे.");
             }
 
-            int branchId = request.BranchId > 0 ? request.BranchId : 1;
+            int branchId = User.ResolveRequiredBranchId(request.BranchId > 0 ? request.BranchId : null);
             DateTime demandDate = request.DemandDate.Date;
             int month = demandDate.Month;
             int year = demandDate.Year;
@@ -1447,6 +1452,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound("डिमान्ड नोटीस आढळली नाही.");
             }
+            if (!User.CanAccessBranch(notice.BranchId)) return Forbid();
 
             bool hasRecoveries = await _context.DemandRecoveries.AnyAsync(r => r.DemandNoticeId == id);
             if (hasRecoveries)

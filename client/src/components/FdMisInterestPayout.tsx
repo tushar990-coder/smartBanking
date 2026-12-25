@@ -3,6 +3,7 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import {
   CheckCircle2,
   AlertCircle,
@@ -298,6 +299,7 @@ export const FdMisInterestPayout: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   // Confirmation Modal
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -1173,7 +1175,18 @@ export const FdMisInterestPayout: React.FC = () => {
       };
 
       const res = await axios.post(`${API_URL}/FdMisPayout/ExecuteBatch`, payload);
-      setSuccess(`${res.data.message || res.data.Message} (व्हाउचर क्र: ${res.data.voucherNo || res.data.VoucherNo})`);
+      const totalDisbursed = selectedItems.reduce((s, i) => s + (Number(i.netDisbursedAmount) || 0), 0);
+      const vNo = String(res.data?.voucherNo || res.data?.VoucherNo || '');
+      setSaveSuccessModal({
+        title: 'MIS मासिक व्याज परतावा यशस्वी!',
+        subtitle: res.data?.message || res.data?.Message || undefined,
+        details: [
+          ...(vNo ? [{ label: 'व्हाउचर क्र.', value: vNo, mono: true }] : []),
+          { label: 'एकूण खाती', value: String(selectedItems.length), mono: true },
+        ],
+        amountLabel: 'एकूण वितरित व्याज',
+        amountValue: `₹${totalDisbursed.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       setShowConfirmModal(false);
       handleFetchPreview();
     } catch (err: any) {
@@ -1504,13 +1517,6 @@ export const FdMisInterestPayout: React.FC = () => {
           <span className="whitespace-pre-line">{error}</span>
         </div>
       )}
-      {success && (
-        <div className="bg-emerald-50 border border-emerald-200 border-l-4 border-l-emerald-500 text-emerald-900 px-3 py-2 rounded-sm text-xs flex items-center gap-2 font-bold shadow-xs">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="whitespace-pre-line">{success}</span>
-        </div>
-      )}
-
       {/* MAIN TAB 1: PAYOUT VIEW */}
       {activeTab === 'payout' && (
         <div className="space-y-2">
@@ -2224,6 +2230,11 @@ export const FdMisInterestPayout: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

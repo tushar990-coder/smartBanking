@@ -9,6 +9,8 @@ namespace Bhisi.Api.Models
         [Key]
         public int PostingID { get; set; }
 
+        public int? BranchID { get; set; }
+
         [Required]
         public int FinancialYearID { get; set; }
         

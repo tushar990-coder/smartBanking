@@ -5,6 +5,7 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { RotateCcw, Trash2, CheckCircle, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import CbsDateInput from './common/CbsDateInput';
+import api from '../utils/api';
 
 interface SavingAccount {
   savingAccountID: number;
@@ -347,27 +348,19 @@ const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({
         approvedBy: user?.userID || 1
       };
 
-      const res = await fetch('/api/VoucherPosting/Post', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const scrollInfo = data.results && data.results[0] ? ` (Scroll No: ${data.results[0].scrollNo})` : '';
-        alert(`बचत खाते बंद व्हाउचर क्र. ${vNo} यशस्वीरीत्या पास करण्यात आले!${scrollInfo}`);
-        if (onNavigate) {
-          onNavigate('voucher-posting');
-        } else {
-          window.location.href = '/?tab=voucher-posting';
-        }
+      const res = await api.post('/api/VoucherPosting/Post', payload);
+      const data = res.data;
+      const scrollInfo = data?.results && data.results[0] ? ` (Scroll No: ${data.results[0].scrollNo})` : '';
+      alert(`बचत खाते बंद व्हाउचर क्र. ${vNo} यशस्वीरीत्या पास करण्यात आले!${scrollInfo}`);
+      if (onNavigate) {
+        onNavigate('voucher-posting');
       } else {
-        const errText = await res.text();
-        alert(`त्रुटी: ${errText}`);
+        window.location.href = '/?tab=voucher-posting';
       }
-    } catch (e) {
-      alert('व्हाउचर पास करताना नेटवर्क त्रुटी आली.');
+    } catch (e: any) {
+      const data = e?.response?.data;
+      const errText = typeof data === 'string' ? data : (data?.message || 'व्हाउचर पास करताना नेटवर्क त्रुटी आली.');
+      alert(`त्रुटी: ${errText}`);
     } finally {
       setPassingActionLoading(false);
     }
@@ -384,31 +377,26 @@ const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({
 
     setPassingActionLoading(true);
     try {
-      const res = await fetch(`/api/VoucherPosting/${vId}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const res = await api.delete(`/api/VoucherPosting/${vId}`, {
+        data: {
           reason: rejectionReason.trim(),
           userId: user?.userID || 1,
           username: user?.username || 'Admin',
           userRole: user?.roleName || user?.role || 'Admin'
-        })
+        }
       });
 
-      const resData = await res.json().catch(() => null);
-      if (res.ok) {
-        alert(resData?.message || `बचत खाते बंद व्हाउचर क्र. ${vNo} नामंजूर / रद्द करण्यात आले.`);
-        setRejectModalOpen(false);
-        if (onNavigate) {
-          onNavigate('voucher-posting');
-        } else {
-          window.location.href = '/?tab=voucher-posting';
-        }
+      const resData = res.data;
+      alert(resData?.message || `बचत खाते बंद व्हाउचर क्र. ${vNo} नामंजूर / रद्द करण्यात आले.`);
+      setRejectModalOpen(false);
+      if (onNavigate) {
+        onNavigate('voucher-posting');
       } else {
-        alert(resData?.message || resData || 'व्हाउचर नामंजूर करताना त्रुटी आली.');
+        window.location.href = '/?tab=voucher-posting';
       }
-    } catch (e) {
-      alert('व्हाउचर नामंजूर करताना नेटवर्क त्रुटी आली.');
+    } catch (e: any) {
+      const resData = e?.response?.data;
+      alert(typeof resData === 'string' ? resData : (resData?.message || 'व्हाउचर नामंजूर करताना त्रुटी आली.'));
     } finally {
       setPassingActionLoading(false);
     }
@@ -457,12 +445,6 @@ const SavingAccountClosingMaster: React.FC<SavingAccountClosingMasterProps> = ({
           {error && (
             <div className="mb-2 bg-red-50 text-red-600 px-2 py-1 rounded-sm text-xs border border-red-100">
               {error}
-            </div>
-          )}
-
-          {success && (
-            <div className="mb-2 bg-green-50 text-green-600 px-2 py-1 rounded-sm text-xs border border-green-100">
-              {success}
             </div>
           )}
 

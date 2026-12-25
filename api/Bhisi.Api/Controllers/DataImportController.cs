@@ -14,6 +14,7 @@ namespace Bhisi.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize(Roles = "SuperAdmin,Admin,SystemAdmin")]
+    [EnforceBranchScope]
     public class DataImportController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -70,6 +71,13 @@ namespace Bhisi.Api.Controllers
             if (data == null || data.Count == 0)
             {
                 return BadRequest(new { message = "No data provided." });
+            }
+
+            branchId = User.ResolveRequiredBranchId(branchId > 0 ? branchId : null);
+            bool branchExistsForMembers = await _context.Branches.AsNoTracking().AnyAsync(b => b.BranchID == branchId);
+            if (!branchExistsForMembers)
+            {
+                return BadRequest(new { message = $"अवैध शाखा क्र. ({branchId})." });
             }
 
             var errors = new List<string>();
@@ -461,6 +469,13 @@ namespace Bhisi.Api.Controllers
             if (data == null || data.Count == 0)
             {
                 return BadRequest(new { message = "No data provided." });
+            }
+
+            branchId = User.ResolveRequiredBranchId(branchId > 0 ? branchId : null);
+            bool branchExistsForShares = await _context.Branches.AsNoTracking().AnyAsync(b => b.BranchID == branchId);
+            if (!branchExistsForShares)
+            {
+                return BadRequest(new { message = $"अवैध शाखा क्र. ({branchId})." });
             }
 
             var errors = new List<string>();

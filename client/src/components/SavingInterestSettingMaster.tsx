@@ -25,6 +25,7 @@ import CbsDateInput from './common/CbsDateInput';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -91,7 +92,7 @@ const SavingInterestSettingMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [allowManualCode, setAllowManualCode] = useState(false);
@@ -228,7 +229,6 @@ const SavingInterestSettingMaster: React.FC = () => {
     setEditingId(null);
     setAllowManualCode(false);
     setError('');
-    setSuccess('');
   };
 
   const handleEdit = (setting: SavingInterestSetting) => {
@@ -252,7 +252,6 @@ const SavingInterestSettingMaster: React.FC = () => {
       interestPayableLedgerID: setting.interestPayableLedgerID || 0
     });
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -272,7 +271,10 @@ const SavingInterestSettingMaster: React.FC = () => {
     try {
       setSaving(true);
       await axios.delete(`${API_URL}/${setting.settingID}`);
-      setSuccess(`व्याजदर योजना ${nameToDisplay} यशस्वीरीत्या हटवली!`);
+      setSaveSuccessModal({
+        title: 'व्याजदर योजना हटवली!',
+        subtitle: `व्याजदर योजना ${nameToDisplay} यशस्वीरीत्या हटवली!`,
+      });
       const updatedList = settings.filter(s => s.settingID !== setting.settingID);
       setSettings(updatedList);
       if (isEditMode && editingId === setting.settingID) {
@@ -294,7 +296,6 @@ const SavingInterestSettingMaster: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     const normalizedRateStr = normalizeNumericStr(formData.interestRate);
     const rate = parseFloat(normalizedRateStr);
@@ -371,10 +372,14 @@ const SavingInterestSettingMaster: React.FC = () => {
         successMsg = `नवीन बचत ठेव व्याजदर योजना '${schemeDisplayLabel}' (किमान शिल्लक: ₹${savedMin.toFixed(2)}) यशस्वीरीत्या जतन झाली!`;
       }
 
+      const wasEdit = isEditMode;
       invalidateApiCache('/api/savingsettings/interest');
       if (!isMountedRef.current) return;
       resetForm();
-      setSuccess(successMsg);
+      setSaveSuccessModal({
+        title: wasEdit ? 'व्याजदर योजना अद्ययावत!' : 'नवीन व्याजदर योजना जतन!',
+        subtitle: successMsg,
+      });
       await fetchSettings();
       topBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (err: any) {
@@ -552,14 +557,6 @@ const SavingInterestSettingMaster: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -1002,6 +999,11 @@ const SavingInterestSettingMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

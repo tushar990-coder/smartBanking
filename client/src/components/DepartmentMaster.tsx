@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Department {
   departmentID: number;
@@ -21,7 +22,7 @@ export default function DepartmentMaster() {
     status: true
   });
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const API_URL = '/api/DepartmentMaster';
 
@@ -59,7 +60,6 @@ export default function DepartmentMaster() {
       status: dept.status
     });
     setErrorMsg('');
-    setSuccessMsg('');
 
     if (formContainerRef.current) {
       formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -84,13 +84,11 @@ export default function DepartmentMaster() {
       status: true
     });
     setErrorMsg('');
-    setSuccessMsg('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    setSuccessMsg('');
 
     try {
       const url = editingId ? `${API_URL}/${editingId}` : API_URL;
@@ -107,7 +105,11 @@ export default function DepartmentMaster() {
       });
 
       if (response.ok) {
-        setSuccessMsg(editingId ? "विभाग यशस्वीरित्या अपडेट केला!" : "विभाग यशस्वीरित्या जोडला!");
+        const wasEdit = Boolean(editingId);
+        setSaveSuccessModal({
+          title: wasEdit ? 'विभाग अपडेट केला!' : 'नवीन विभाग जोडला!',
+          subtitle: wasEdit ? 'विभाग यशस्वीरित्या अपडेट केला!' : 'विभाग यशस्वीरित्या जोडला!',
+        });
         fetchDepartments();
         handleCancel();
       } else {
@@ -125,7 +127,6 @@ export default function DepartmentMaster() {
       return;
     }
     setErrorMsg('');
-    setSuccessMsg('');
 
     try {
       const response = await fetch(`${API_URL}/${id}`, {
@@ -133,7 +134,10 @@ export default function DepartmentMaster() {
       });
 
       if (response.ok) {
-        setSuccessMsg("विभाग यशस्वीरित्या डिलीट केला!");
+        setSaveSuccessModal({
+          title: 'विभाग डिलीट केला!',
+          subtitle: 'विभाग यशस्वीरित्या डिलीट केला!',
+        });
         fetchDepartments();
       } else {
         const text = await response.text();
@@ -169,13 +173,6 @@ export default function DepartmentMaster() {
       </div>
 
       {/* Messages */}
-      {successMsg && (
-        <div className="mb-2 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-md text-[11px] font-bold flex justify-between items-center">
-          <span>✓ {successMsg}</span>
-          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 font-bold cursor-pointer">✕</button>
-        </div>
-      )}
-
       {errorMsg && (
         <div className="mb-2 p-2 bg-rose-50 text-rose-800 border border-rose-300 rounded-md text-[11px] font-bold flex justify-between items-center">
           <span>⚠️ {errorMsg}</span>
@@ -373,6 +370,11 @@ export default function DepartmentMaster() {
           </table>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

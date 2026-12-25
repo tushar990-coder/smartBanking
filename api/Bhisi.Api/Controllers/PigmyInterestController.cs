@@ -180,6 +180,17 @@ namespace Bhisi.Api.Controllers
                 ? User.ResolveBranchId(request.BranchId > 0 ? request.BranchId : 1)
                 : (request.BranchId > 0 ? request.BranchId : 1);
 
+            DateTime guardPostDate = request.PostingDate?.Date ?? request.EndDate.Date;
+            string? pigmyIntGuardErr = await TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                targetBranchId,
+                guardPostDate,
+                "पिग्मी व्याज पोस्टिंग");
+            if (pigmyIntGuardErr != null)
+            {
+                return BadRequest(new { message = pigmyIntGuardErr });
+            }
+
             var dupQuery = _context.PigmyInterestLogs
                 .Include(l => l.PigmyAccount)
                 .Where(l =>

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,7 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
     public class SavingSettingsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -188,6 +190,7 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpPost("Interest")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<ActionResult<SavingInterestSetting>> PostInterestSetting(SavingInterestSetting setting)
         {
             await EnsureSavingSchemeBranchColumnAsync();
@@ -292,6 +295,7 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpPut("Interest/{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> PutInterestSetting(int id, SavingInterestSetting setting)
         {
             if (id != setting.SettingID)
@@ -387,6 +391,7 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpDelete("Interest/{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> DeleteInterestSetting(int id)
         {
             var setting = await _context.SavingInterestSettings.FindAsync(id);

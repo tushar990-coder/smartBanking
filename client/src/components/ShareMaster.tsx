@@ -4,6 +4,7 @@ import MemberSearchSelect from './common/MemberSearchSelect';
 import ShareCertificatePreview from './ShareCertificatePreview';
 import VoucherPrint from './VoucherPrint';
 import SearchableSelect from './SearchableSelect';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { filterBankAccountLedgers } from '../utils/bankLedgerUtils';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
@@ -194,6 +195,7 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
   // Status & Feedback
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   // Search for All Transactions Modal
   const [allTxnSearch, setAllTxnSearch] = useState('');
@@ -757,7 +759,10 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
       });
 
       if (res.ok) {
-        setMessage({ text: '✅ व्यवहार यशस्वीरीत्या अद्ययावत केला!', type: 'success' });
+        setSaveSuccessModal({
+          title: 'व्यवहार अद्ययावत झाला!',
+          subtitle: 'व्यवहार यशस्वीरीत्या अद्ययावत केला!',
+        });
         setEditTxnModal({ open: false, txn: null });
         if (selectedMemberId) loadShareData(selectedMemberId as number);
         fetchAllTransactions();
@@ -795,7 +800,10 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
 
       const data = await res.json();
       if (res.ok) {
-        setMessage({ text: `✅ ${data.message || 'शेअर वाटप यशस्वीरीत्या रद्द व रिव्हर्स केले!'}`, type: 'success' });
+        setSaveSuccessModal({
+          title: 'शेअर वाटप रद्द झाले!',
+          subtitle: data.message || 'शेअर वाटप यशस्वीरीत्या रद्द व रिव्हर्स केले!',
+        });
         setCancelAllotModal({ open: false, txn: null });
         if (selectedMemberId) loadShareData(selectedMemberId as number);
         fetchMembers();
@@ -850,7 +858,12 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
 
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setMessage({ text: `✅ ${data.message || 'प्रमाणपत्र यशस्वीरीत्या रद्द केले.'}`, type: 'success' });
+        const cancelledCertNo = String(cancelCertModal.cert.certificateNo || '');
+        setSaveSuccessModal({
+          title: 'प्रमाणपत्र रद्द झाले!',
+          subtitle: data.message || 'प्रमाणपत्र यशस्वीरीत्या रद्द केले.',
+          badges: cancelledCertNo ? [{ label: 'दाखला क्र.', value: cancelledCertNo, tone: 'emerald' }] : undefined,
+        });
         setCancelCertModal({ open: false, cert: null });
         if (selectedMemberId) loadShareData(selectedMemberId as number);
         fetchAllTransactions();
@@ -2446,6 +2459,11 @@ export default function ShareMaster({ initialMemberId, onNavigate, voucherId, is
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

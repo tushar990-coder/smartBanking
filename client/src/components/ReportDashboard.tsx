@@ -236,6 +236,7 @@ const REPORT_MODULES: ReportModule[] = [
       { id: 'balance-sheet', name: 'ताळेबंद पत्रक (Balance Sheet)' },
       { id: 'balance-sheet-form-n', name: 'ताळेबंद पत्रक - नमुना न (Balance Sheet Form N)' },
       { id: 'ibt-reconciliation-report', name: 'आंतर-शाखा ताळमेळ अहवाल (IBT Reconciliation)' },
+      { id: 'branch-comparative-mis-report', name: 'शाखानिहाय तुलनात्मक MIS अहवाल (Branch Comparative MIS)' },
       { id: 'swanidhi-report', name: 'स्वनिधी व कमाल उचल अहवाल (Rule 35 Swanidhi)' },
       { id: 'regulatory-mis-report', name: 'पतसंस्था नियामक मंडळ MIS अहवाल (Regulatory MIS)' },
       { id: 'crr-report', name: 'CRR रोख राखीव प्रमाण अहवाल (Cash Reserve Ratio)' },

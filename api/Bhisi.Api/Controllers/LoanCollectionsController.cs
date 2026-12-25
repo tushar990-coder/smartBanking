@@ -519,6 +519,17 @@ namespace Bhisi.Api.Controllers
                 collection.CollectingCashierID = userId;
                 collection.CreatedByUserID = userId;
 
+                var eodCheckErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                    _context,
+                    new[] { collectingBranchId, loanAccount.BranchID > 0 ? loanAccount.BranchID : collectingBranchId },
+                    collection.CollectionDate,
+                    "कर्ज वसुली पावती");
+                if (eodCheckErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = eodCheckErr });
+                }
+
                 // Core Banking Date Safeguards: Prevent future dating beyond latest active open financial year and transactions in closed financial years
                 var activeFy = await _context.FinancialYears
                     .AsNoTracking()
@@ -666,6 +677,8 @@ namespace Bhisi.Api.Controllers
                 decimal preLoanPrin = loanAccount.PrincipalBalance;
                 decimal preBookedInt = loanAccount.InterestBalance;
                 decimal preBookedPen = loanAccount.OverdueInterestBalance;
+                decimal preProvisionBalance = Math.Max(0m, loanAccount.InterestProvisionBalance);
+                decimal actualProvisionRelease = 0m;
 
                 if (collection.IsOTS)
                 {
@@ -708,6 +721,7 @@ namespace Bhisi.Api.Controllers
                     loanAccount.CapitalizedRecoveryCharges = 0;
                     loanAccount.InterestBalance = 0;
                     loanAccount.OverdueInterestBalance = 0;
+                    actualProvisionRelease = preProvisionBalance;
                     loanAccount.InterestProvisionBalance = 0;
                     loanAccount.Status = "Closed_OTS";
                     loanAccount.LastInstallmentPaidDate = collection.CollectionDate;
@@ -896,6 +910,7 @@ namespace Bhisi.Api.Controllers
                     {
                         decimal provisionRelease = Math.Min(interestPaid, loanAccount.InterestProvisionBalance);
                         loanAccount.InterestProvisionBalance -= provisionRelease;
+                        actualProvisionRelease = Math.Round(provisionRelease, 2, MidpointRounding.AwayFromZero);
                     }
 
                     collection.PenaltyInterestCollected = penaltyPaid;
@@ -1051,16 +1066,21 @@ namespace Bhisi.Api.Controllers
                 if (interestLedgerId == 0 && loanRate != null)
                 {
                     string schemeName = (loanRate.ShortName ?? loanRate.LoanType ?? "").Trim();
-                    var matchingIntLedger = await _context.Ledgers.FirstOrDefaultAsync(l => 
-                        (l.LedgerName.Contains(schemeName) && l.LedgerName.Contains("व्याज")) ||
-                        (!string.IsNullOrWhiteSpace(loanRate.LoanType) && l.LedgerName.Contains(loanRate.LoanType.Trim()) && l.LedgerName.Contains("व्याज")));
+                    var matchingIntLedger = await _context.Ledgers.FirstOrDefaultAsync(l =>
+                        (l.AccountType == "Income" || l.AccountType == "Revenue") &&
+                        !l.LedgerName.Contains("येणे") &&
+                        !l.LedgerName.Contains("Receivable") &&
+                        ((l.LedgerName.Contains(schemeName) && l.LedgerName.Contains("व्याज")) ||
+                         (!string.IsNullOrWhiteSpace(loanRate.LoanType) && l.LedgerName.Contains(loanRate.LoanType.Trim()) && l.LedgerName.Contains("व्याज"))));
                     if (matchingIntLedger == null)
                     {
-                        matchingIntLedger = await _context.Ledgers.FirstOrDefaultAsync(l => 
-                            l.LedgerName.Contains("कर्ज व्याज") || 
-                            l.LedgerName.Contains("Loan Interest") ||
-                            l.LedgerName.Contains("व्याज येणे") ||
-                            l.LedgerName.Contains("व्याज खाते"));
+                        matchingIntLedger = await _context.Ledgers.FirstOrDefaultAsync(l =>
+                            (l.AccountType == "Income" || l.AccountType == "Revenue") &&
+                            !l.LedgerName.Contains("येणे") &&
+                            !l.LedgerName.Contains("Receivable") &&
+                            (l.LedgerName.Contains("कर्ज व्याज") ||
+                             l.LedgerName.Contains("Loan Interest") ||
+                             l.LedgerName.Contains("व्याज खाते")));
                     }
                     if (matchingIntLedger != null)
                     {
@@ -1316,6 +1336,9 @@ namespace Bhisi.Api.Controllers
                     ? sourceSavingAcc.CustomerID
                     : ((isPigmyMode && sourcePigmyAcc != null) ? sourcePigmyAcc.CustomerID : custId);
 
+                int parentOirLinkVoucherId = 0;
+                Voucher? parentOirLinkVoucher = null;
+
                 if (!isCrossBranchTxn)
                 {
                     // STANDARD SINGLE-BRANCH VOUCHER
@@ -1369,20 +1392,6 @@ namespace Bhisi.Api.Controllers
                     if (loanLedgerId > 0 && collection.PrincipalCollected > 0)
                         _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = loanLedgerId, DrCr = "Cr", Amount = collection.PrincipalCollected, CustomerID = custId, MemberID = memId });
 
-                    if (isNpa)
-                    {
-                        if (interestPaid > 0 && ledgerOverdueIntProv != null && ledgerOverdueIntRec != null)
-                        {
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = ledgerOverdueIntProv.LedgerID, DrCr = "Dr", Amount = interestPaid, CustomerID = custId, MemberID = memId });
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = ledgerOverdueIntRec.LedgerID, DrCr = "Cr", Amount = interestPaid, CustomerID = custId, MemberID = memId });
-                        }
-                        if (expensesPaid > 0 && ledgerOverdueRecProv != null && ledgerOverdueRecRec != null)
-                        {
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = ledgerOverdueRecProv.LedgerID, DrCr = "Dr", Amount = expensesPaid, CustomerID = custId, MemberID = memId });
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = ledgerOverdueRecRec.LedgerID, DrCr = "Cr", Amount = expensesPaid, CustomerID = custId, MemberID = memId });
-                        }
-                    }
-
                     // Voucher details and collection link will be saved in the consolidated batch SaveChangesAsync
                     collection.VoucherID = voucher.VoucherID;
                     if (recoveryExpenseLedgerId > 0 && expensesPaid > 0)
@@ -1395,6 +1404,8 @@ namespace Bhisi.Api.Controllers
                         _context.VoucherDetails.Add(new VoucherDetail { VoucherID = voucher.VoucherID, LedgerID = overdueInterestLedgerId, DrCr = "Cr", Amount = bookedPenaltyWaived, CustomerID = custId, MemberID = memId });
                     await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, voucher.VoucherID, voucher.VoucherNo);
                     collection.HomeBranchVoucherID = null;
+                    parentOirLinkVoucherId = voucher.VoucherID;
+                    parentOirLinkVoucher = voucher;
                 }
                 else
                 {
@@ -1482,20 +1493,6 @@ namespace Bhisi.Api.Controllers
                     if (loanLedgerId > 0 && collection.PrincipalCollected > 0)
                         _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = loanLedgerId, DrCr = "Cr", Amount = collection.PrincipalCollected, CustomerID = custId, MemberID = memId });
 
-                    if (isNpa)
-                    {
-                        if (interestPaid > 0 && ledgerOverdueIntProv != null && ledgerOverdueIntRec != null)
-                        {
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = ledgerOverdueIntProv.LedgerID, DrCr = "Dr", Amount = interestPaid, CustomerID = custId, MemberID = memId });
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = ledgerOverdueIntRec.LedgerID, DrCr = "Cr", Amount = interestPaid, CustomerID = custId, MemberID = memId });
-                        }
-                        if (expensesPaid > 0 && ledgerOverdueRecProv != null && ledgerOverdueRecRec != null)
-                        {
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = ledgerOverdueRecProv.LedgerID, DrCr = "Dr", Amount = expensesPaid, CustomerID = custId, MemberID = memId });
-                            _context.VoucherDetails.Add(new VoucherDetail { VoucherID = homeVoucher.VoucherID, LedgerID = ledgerOverdueRecRec.LedgerID, DrCr = "Cr", Amount = expensesPaid, CustomerID = custId, MemberID = memId });
-                        }
-                    }
-
                     // Link the two paired vouchers
                     counterVoucher.RelatedVoucherID = homeVoucher.VoucherID;
                     homeVoucher.RelatedVoucherID = counterVoucher.VoucherID;
@@ -1512,6 +1509,73 @@ namespace Bhisi.Api.Controllers
                     await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, counterVoucher.VoucherID, counterVoucher.VoucherNo);
                     await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, homeVoucher.VoucherID, homeVoucher.VoucherNo);
                     collection.HomeBranchVoucherID = homeVoucher.VoucherID;
+                    parentOirLinkVoucherId = homeVoucher.VoucherID;
+                    parentOirLinkVoucher = homeVoucher;
+                }
+
+                // Separate linked Journal Voucher (JV) for NPA Overdue Interest Reserve (OIR) contra release
+                // Prevents mixing non-cash contra legs into Cash Receipt vouchers and only fires when actual provision was held.
+                decimal oirIntContraAmt = (isNpa &&
+                                           actualProvisionRelease > 0m &&
+                                           ledgerOverdueIntProv != null &&
+                                           ledgerOverdueIntRec != null &&
+                                           receivableInterestLedgerId != ledgerOverdueIntRec.LedgerID)
+                    ? actualProvisionRelease
+                    : 0m;
+                decimal oirExpContraAmt = (isNpa &&
+                                           expensesPaid > 0m &&
+                                           ledgerOverdueRecProv != null &&
+                                           ledgerOverdueRecRec != null &&
+                                           recoveryExpenseLedgerId != ledgerOverdueRecRec.LedgerID)
+                    ? expensesPaid
+                    : 0m;
+                decimal totalOirContraAmt = Math.Round(oirIntContraAmt + oirExpContraAmt, 2, MidpointRounding.AwayFromZero);
+
+                if (totalOirContraAmt > 0m && parentOirLinkVoucherId > 0)
+                {
+                    var oirBranch = await _context.Branches.FindAsync(targetHomeBranchId);
+                    string oirBranchCode = oirBranch?.BranchCode ?? branchCode;
+                    int oirCount = await Helpers.VoucherNumberHelper.NextSequenceAsync(_context, $"{oirBranchCode}-JV-{fy}-", 5);
+                    string oirVoucherNo = $"{oirBranchCode}-JV-{fy}-{oirCount:D5}";
+                    while (await _context.Vouchers.AnyAsync(v => v.VoucherNo == oirVoucherNo))
+                    {
+                        oirCount++;
+                        oirVoucherNo = $"{oirBranchCode}-JV-{fy}-{oirCount:D5}";
+                    }
+
+                    var oirVoucher = new Voucher
+                    {
+                        BranchID = targetHomeBranchId,
+                        VoucherNo = oirVoucherNo,
+                        VoucherDate = collection.CollectionDate,
+                        VoucherType = "Journal",
+                        Narration = $"[NPA तरतूद समायोजन] कर्ज वसुली पावती क्र. {collection.ReceiptNo} ({borrowerName}, खाते: {loanAccFetched?.LoanAccountNo})",
+                        TotalAmount = totalOirContraAmt,
+                        Status = vStatus,
+                        RelatedVoucherID = parentOirLinkVoucherId,
+                        ApprovedBy = vStatus == "Approved" ? (collection.ApprovedByUserID ?? userId ?? 1) : null,
+                        ApprovedOn = vStatus == "Approved" ? DateTime.Now : null
+                    };
+                    _context.Vouchers.Add(oirVoucher);
+                    await _context.SaveChangesAsync();
+
+                    if (!isCrossBranchTxn && parentOirLinkVoucher != null && !parentOirLinkVoucher.RelatedVoucherID.HasValue)
+                    {
+                        parentOirLinkVoucher.RelatedVoucherID = oirVoucher.VoucherID;
+                    }
+
+                    if (oirIntContraAmt > 0m && ledgerOverdueIntProv != null && ledgerOverdueIntRec != null)
+                    {
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = oirVoucher.VoucherID, LedgerID = ledgerOverdueIntProv.LedgerID, DrCr = "Dr", Amount = oirIntContraAmt, CustomerID = custId, MemberID = memId });
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = oirVoucher.VoucherID, LedgerID = ledgerOverdueIntRec.LedgerID, DrCr = "Cr", Amount = oirIntContraAmt, CustomerID = custId, MemberID = memId });
+                    }
+                    if (oirExpContraAmt > 0m && ledgerOverdueRecProv != null && ledgerOverdueRecRec != null)
+                    {
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = oirVoucher.VoucherID, LedgerID = ledgerOverdueRecProv.LedgerID, DrCr = "Dr", Amount = oirExpContraAmt, CustomerID = custId, MemberID = memId });
+                        _context.VoucherDetails.Add(new VoucherDetail { VoucherID = oirVoucher.VoucherID, LedgerID = ledgerOverdueRecRec.LedgerID, DrCr = "Cr", Amount = oirExpContraAmt, CustomerID = custId, MemberID = memId });
+                    }
+
+                    await Helpers.VoucherBalanceHelper.EnsureBalancedInContextAsync(_context, oirVoucher.VoucherID, oirVoucher.VoucherNo);
                 }
 
                 // If PaymentMode is Saving Transfer, auto-debit member's Saving Account
@@ -1887,6 +1951,16 @@ namespace Bhisi.Api.Controllers
             if (!curIsHO && preCol.BranchID != curBranchId)
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "तुम्हाला इतर शाखेची कर्ज वसुली पावती डिलीट करण्याची परवानगी नाही." });
+            }
+
+            var delEodCheckErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                _context,
+                new[] { preCol.BranchID, preCol.HomeBranchID ?? preCol.BranchID },
+                preCol.CollectionDate,
+                "कर्ज वसुली पावती डिलीट");
+            if (delEodCheckErr != null)
+            {
+                return BadRequest(new { message = delEodCheckErr });
             }
 
             if ((preCol.Voucher != null && preCol.Voucher.Status == "Approved") ||

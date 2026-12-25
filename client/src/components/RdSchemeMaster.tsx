@@ -30,6 +30,7 @@ import CbsDateInput from './common/CbsDateInput';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -79,7 +80,7 @@ export default function RdSchemeMaster() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [showListModal, setShowListModal] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: number; name: string } | null>(null);
@@ -243,7 +244,6 @@ export default function RdSchemeMaster() {
     setIsEditing(true);
     setAllowManualCode(false);
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -263,8 +263,11 @@ export default function RdSchemeMaster() {
       setSaving(true);
       await axios.delete(`/api/RdSchemes/${id}`);
       invalidateApiCache('/api/RdSchemes');
-      const msg = `✅ आवर्ती ठेव योजना '${name}' यशस्वीरित्या डिलीट केली!`;
-      setSuccess(msg);
+      const msg = `आवर्ती ठेव योजना '${name}' यशस्वीरित्या डिलीट केली!`;
+      setSaveSuccessModal({
+        title: 'आवर्ती ठेव योजना डिलीट!',
+        subtitle: msg,
+      });
       setModalMessage(msg);
       setModalIsSuccess(true);
       fetchSchemes();
@@ -314,14 +317,12 @@ export default function RdSchemeMaster() {
     });
     if (!keepMessages) {
       setError('');
-      setSuccess('');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.schemeName.trim()) {
       setError('कृपया योजनेचे नाव प्रविष्ट करा.');
@@ -402,7 +403,10 @@ export default function RdSchemeMaster() {
       }
       invalidateApiCache('/api/RdSchemes');
       resetForm(true);
-      setSuccess(msg);
+      setSaveSuccessModal({
+        title: isEditing ? 'आवर्ती ठेव योजना अद्ययावत!' : 'नवीन आवर्ती ठेव योजना सेव्ह!',
+        subtitle: msg.replace(/^✅\s*/, ''),
+      });
       fetchSchemes();
       if (formContainerRef.current) {
         formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -579,14 +583,6 @@ export default function RdSchemeMaster() {
           <XCircle className="w-5 h-5 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-rose-500 hover:text-rose-700 text-base cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-3 bg-emerald-50 border-2 border-emerald-500 text-emerald-900 rounded-sm flex items-center gap-2.5 text-xs font-bold shadow-sm ring-2 ring-emerald-200 animate-in fade-in">
-          <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
-          <span className="flex-1 text-sm">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-emerald-700 hover:text-emerald-900 text-base cursor-pointer px-1">×</button>
         </div>
       )}
 
@@ -1310,6 +1306,11 @@ export default function RdSchemeMaster() {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

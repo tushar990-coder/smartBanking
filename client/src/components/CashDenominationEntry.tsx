@@ -17,6 +17,7 @@ import {
   LayoutDashboard
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -60,7 +61,7 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
   const [remarks, setRemarks] = useState('');
   const [expectedAmount, setExpectedAmount] = useState<number>(0);
   const [recentDenominations, setRecentDenominations] = useState<any[]>([]);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Sync with global auth branch changes
@@ -179,7 +180,6 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSuccessMsg(null);
     setErrorMsg(null);
 
     if (selectedCashierId <= 0) {
@@ -200,7 +200,13 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
         verifiedBy: user?.username || 'System'
       });
 
-      setSuccessMsg('नोटांची मोजणी (Denominations) यशस्वीरित्या जतन झाली!');
+      const savedTotal = totalPhysicalAmount;
+      setSaveSuccessModal({
+        title: 'नोटांची मोजणी जतन झाली!',
+        subtitle: 'नोटांची मोजणी (Denominations) यशस्वीरित्या जतन झाली!',
+        amountLabel: savedTotal > 0 ? 'एकूण मोजणी' : undefined,
+        amountValue: savedTotal > 0 ? `₹${savedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
       await loadData();
     } catch (err: any) {
       console.error('Error saving denominations:', err);
@@ -304,12 +310,6 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
         <div className="p-4 bg-slate-50/50 flex-1 space-y-4">
           
           {/* Messages */}
-          {successMsg && (
-            <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm text-xs font-bold flex items-center gap-2 animate-fadeIn print:hidden">
-              <CheckCircle2 size={16} />
-              <span>{successMsg}</span>
-            </div>
-          )}
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-300 text-rose-800 rounded-sm text-xs font-bold flex items-center gap-2 animate-fadeIn print:hidden">
               <AlertCircle size={16} />
@@ -523,6 +523,11 @@ export default function CashDenominationEntry({ onNavigate, initialCashierId }: 
           </div>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

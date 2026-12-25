@@ -52,6 +52,7 @@ namespace Bhisi.Api.Controllers
 
         // PUT: api/VoucherMappings/5
         [HttpPut("{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> PutVoucherMapping(int id, VoucherMapping voucherMapping)
         {
             if (id != voucherMapping.MappingID)
@@ -82,6 +83,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/VoucherMappings
         [HttpPost]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<ActionResult<VoucherMapping>> PostVoucherMapping(VoucherMapping voucherMapping)
         {
             _context.VoucherMappings.Add(voucherMapping);
@@ -92,6 +94,7 @@ namespace Bhisi.Api.Controllers
 
         // DELETE: api/VoucherMappings/5
         [HttpDelete("{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> DeleteVoucherMapping(int id)
         {
             var voucherMapping = await _context.VoucherMappings.FindAsync(id);
@@ -108,6 +111,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/VoucherMappings/AutoConfigure
         [HttpPost("AutoConfigure")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> AutoConfigureMappings()
         {
             try

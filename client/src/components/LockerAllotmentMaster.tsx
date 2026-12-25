@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import { 
   UserCheck, 
   Plus, 
@@ -105,7 +106,7 @@ export interface LockerAllotmentMasterProps {
 }
 
 const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLockerId, onNavigate, voucherId, isPassingMode }) => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
 
   const queryParams = new URLSearchParams(window.location.search);
@@ -139,7 +140,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
 
   // Form State
   const [formData, setFormData] = useState({
-    branchID: user?.branchID || 1,
+    branchID: resolveWriteBranchId(user, globalBranchId),
     lockerID: initialLockerId ? initialLockerId.toString() : '',
     memberID: '',
     jointMember1_ID: '',
@@ -190,7 +191,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
         if (data.allotment) {
           const a = data.allotment;
           setFormData({
-            branchID: a.branchID || 1,
+            branchID: resolveBranchIdOrFallback(user, a.branchID, globalBranchId),
             lockerID: a.lockerID ? a.lockerID.toString() : '',
             memberID: a.memberID ? a.memberID.toString() : (a.customerID ? a.customerID.toString() : ''),
             jointMember1_ID: a.jointMember1_ID ? a.jointMember1_ID.toString() : '',
@@ -400,7 +401,7 @@ const LockerAllotmentMaster: React.FC<LockerAllotmentMasterProps> = ({ initialLo
 
   const handleReset = () => {
     setFormData({
-      branchID: user?.branchID || 1,
+      branchID: resolveWriteBranchId(user, globalBranchId),
       lockerID: '',
       memberID: '',
       jointMember1_ID: '',

@@ -31,6 +31,7 @@ import { invalidateApiCache, markCustomer360Dirty } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -131,7 +132,7 @@ const FdSchemeMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editSchemeId, setEditSchemeId] = useState<number | null>(null);
   const [originalPostingMethod, setOriginalPostingMethod] = useState<string>('');
@@ -390,7 +391,6 @@ const FdSchemeMaster: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     const code = (formData.schemeCode || '').trim();
     if (!code) {
@@ -506,10 +506,16 @@ const FdSchemeMaster: React.FC = () => {
           ...payload,
           fdSchemeID: editSchemeId
         });
-        setSuccess('मुदत ठेव योजना यशस्वीरीत्या अद्ययावत (Updated) झाली!');
+        setSaveSuccessModal({
+          title: 'मुदत ठेव योजना अद्ययावत!',
+          subtitle: 'मुदत ठेव योजना यशस्वीरीत्या अद्ययावत (Updated) झाली!',
+        });
       } else {
         await axios.post(`${API_URL}/FdSchemes`, payload);
-        setSuccess('नवीन मुदत ठेव योजना यशस्वीरीत्या सेव्ह (Saved) झाली!');
+        setSaveSuccessModal({
+          title: 'नवीन मुदत ठेव योजना सेव्ह!',
+          subtitle: 'नवीन मुदत ठेव योजना यशस्वीरीत्या सेव्ह (Saved) झाली!',
+        });
       }
 
       invalidateApiCache('/api/FdSchemes');
@@ -570,7 +576,6 @@ const FdSchemeMaster: React.FC = () => {
     });
     setSlabs(scheme.slabs ? scheme.slabs.map(s => ({ ...s })) : []);
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -587,7 +592,10 @@ const FdSchemeMaster: React.FC = () => {
     if (!window.confirm('तुम्हाला खरोखर ही मुदत ठेव योजना काढून टाकायची आहे का?')) return;
     try {
       await axios.delete(`${API_URL}/FdSchemes/${id}`);
-      setSuccess('मुदत ठेव योजना यशस्वीरीत्या काढून टाकली!');
+      setSaveSuccessModal({
+        title: 'मुदत ठेव योजना काढली!',
+        subtitle: 'मुदत ठेव योजना यशस्वीरीत्या काढून टाकली!',
+      });
       fetchSchemes();
       if (editSchemeId === id) resetForm();
     } catch (err: any) {
@@ -634,7 +642,6 @@ const FdSchemeMaster: React.FC = () => {
     });
     setSlabs([]);
     setError('');
-    setSuccess('');
   };
 
   const handleExportExcel = () => {
@@ -803,14 +810,6 @@ const FdSchemeMaster: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -1782,6 +1781,11 @@ const FdSchemeMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

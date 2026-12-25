@@ -31,8 +31,9 @@ import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
-import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Institution {
   institutionID: number;
@@ -82,7 +83,7 @@ const InvestmentAccountOpening: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [showListModal, setShowListModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState<'All' | 'Deposit' | 'Share'>('All');
@@ -199,7 +200,7 @@ const InvestmentAccountOpening: React.FC = () => {
 
   const fetchSchemes = async () => {
     try {
-      const res = await axios.get(`${API_URL}/InvestmentSchemes`, { params: { branchId: formData.branchID || lockedBranchId || user?.branchID || 1 } });
+      const res = await axios.get(`${API_URL}/InvestmentSchemes`, { params: { branchId: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId) } });
       const list = filterSchemesForBranch(res.data || [], formData.branchID || lockedBranchId || user?.branchID).map((s: any) => ({
         ...s,
         schemeID: Number(s.schemeID || s.schemeId || s.SchemeID || 0),
@@ -403,13 +404,11 @@ const InvestmentAccountOpening: React.FC = () => {
       expectedMaturityAmount: 0
     });
     setError('');
-    setSuccess('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.investmentInstitutionID) {
       setError('कृपया गुंतवणूक संस्था किंवा बँक निवडा.');
@@ -445,7 +444,7 @@ const InvestmentAccountOpening: React.FC = () => {
     setSaving(true);
     try {
       const payload = {
-        branchID: formData.branchID || 1,
+        branchID: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId),
         financialYearID: 1,
         investmentInstitutionID: Number(formData.investmentInstitutionID),
         schemeID: Number(formData.schemeID),
@@ -471,7 +470,15 @@ const InvestmentAccountOpening: React.FC = () => {
       };
 
       const response = await axios.post(`${API_URL}/InvestmentAccounts`, payload);
-      setSuccess(`${response.data.message || 'गुंतवणूक खाते यशस्वीरीत्या उघडले!'} (नवीन खाते क्र: ${response.data.investmentNo || ''})`);
+      const invNo = String(response.data?.investmentNo || '');
+      const investedAmt = Number(payload.principalAmount || 0);
+      setSaveSuccessModal({
+        title: 'गुंतवणूक खाते उघडले!',
+        subtitle: response.data?.message || 'गुंतवणूक खाते यशस्वीरीत्या उघडले!',
+        badges: invNo ? [{ label: 'खाते क्र.', value: invNo, tone: 'emerald' }] : undefined,
+        amountLabel: investedAmt > 0 ? 'गुंतवणूक रक्कम' : undefined,
+        amountValue: investedAmt > 0 ? `₹${investedAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
       resetForm();
       fetchAccounts();
     } catch (err: any) {
@@ -501,7 +508,11 @@ const InvestmentAccountOpening: React.FC = () => {
     if (!window.confirm(`तुम्हाला खरोखर गुंतवणूक खाते '${invNo}' हटवायचे आहे का?`)) return;
     try {
       await axios.delete(`${API_URL}/InvestmentAccounts/${id}`);
-      setSuccess(`गुंतवणूक खाते '${invNo}' यशस्वीरीत्या हटवले.`);
+      setSaveSuccessModal({
+        title: 'गुंतवणूक खाते हटवले!',
+        subtitle: `गुंतवणूक खाते '${invNo}' यशस्वीरीत्या हटवले.`,
+        badges: invNo ? [{ label: 'खाते क्र.', value: invNo, tone: 'slate' }] : undefined,
+      });
       fetchAccounts();
     } catch (err: any) {
       setError(typeof err.response?.data === 'string' ? err.response.data : 'खाते हटवताना त्रुटी.');
@@ -665,14 +676,6 @@ const InvestmentAccountOpening: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -1392,6 +1395,11 @@ const InvestmentAccountOpening: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

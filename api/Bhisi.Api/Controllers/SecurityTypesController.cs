@@ -13,6 +13,7 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
     public class SecurityTypesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -45,6 +46,7 @@ namespace Bhisi.Api.Controllers
 
         // PUT: api/SecurityTypes/5
         [HttpPut("{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> PutSecurityType(int id, SecurityType securityType)
         {
             if (id != securityType.SecurityTypeID)
@@ -89,6 +91,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/SecurityTypes
         [HttpPost]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<ActionResult<SecurityType>> PostSecurityType(SecurityType securityType)
         {
             var trimmedName = (securityType.Name ?? string.Empty).Trim();
@@ -122,6 +125,7 @@ namespace Bhisi.Api.Controllers
 
         // DELETE: api/SecurityTypes/5
         [HttpDelete("{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> DeleteSecurityType(int id)
         {
             var securityType = await _context.SecurityTypes.FindAsync(id);

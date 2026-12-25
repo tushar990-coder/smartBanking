@@ -1,13 +1,15 @@
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Services;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize] // Requires authentication
+    [Authorize]
+    [EnforceBranchScope]
     public class YearEndOperationsController : ControllerBase
     {
         private readonly IYearEndService _yearEndService;
@@ -25,16 +27,26 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpPost("close/{branchId}")]
+        [Authorize(Roles = "SuperAdmin,Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> CloseYear(int branchId)
         {
-            // Usually we extract User ID from JWT token claims
-            int userId = 1; // Placeholder
-            
-            bool success = await _yearEndService.CloseFinancialYearAsync(branchId, userId);
-            if (success)
-                return Ok(new { Message = "Financial Year closed successfully. Balances carried forward." });
-            else
-                return BadRequest(new { Message = "Failed to close the financial year. Please check Trial Balance or EOD status." });
+            int userId = User.GetUserId();
+            if (userId <= 0)
+            {
+                return Unauthorized(new { Message = "अवैध वापरकर्ता सत्र. कृपया पुन्हा लॉगिन करा." });
+            }
+
+            var result = await _yearEndService.CloseFinancialYearWithChecksAsync(userId);
+            if (result.Success)
+            {
+                return Ok(result);
+            }
+
+            return BadRequest(new
+            {
+                Message = result.Message,
+                BlockingReasons = result.BlockingReasons
+            });
         }
     }
 }

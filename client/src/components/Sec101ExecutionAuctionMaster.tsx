@@ -13,7 +13,7 @@ import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr, parseYmdAsLocalDate, formatLocalYmd } from '../utils/businessDateUtils';
-import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
 interface ExecutionRecord {
@@ -114,7 +114,7 @@ export default function Sec101ExecutionAuctionMaster({
   const [cases, setCases] = useState<CertifiedCase[]>([]);
   const [executions, setExecutions] = useState<ExecutionRecord[]>([]);
   const [sanstha, setSanstha] = useState<any>(null);
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => propBranchId || user?.branchID || 1);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => resolveWriteBranchId(user, propBranchId || globalBranchId));
   const [branches, setBranches] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 

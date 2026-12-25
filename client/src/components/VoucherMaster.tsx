@@ -13,6 +13,7 @@ import { getCachedMasterData } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Ledger {
   ledgerID: number;
@@ -262,6 +263,7 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
   };
 
   const [editingVoucherId, setEditingVoucherId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [voucherNo, setVoucherNo] = useState('AUTO');
   const [voucherDate, setVoucherDate] = useState(
     user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0]
@@ -1652,7 +1654,17 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       }
 
       if (response.ok) {
-        alert(editingVoucherId ? "व्हाउचर यशस्वीरित्या अपडेट झाले!" : "व्हाउचर यशस्वीरित्या सेव्ह झाले!");
+        const savedVoucherNo = String(resData?.voucherNo || (voucherNo && voucherNo.trim() !== 'AUTO' ? voucherNo.trim() : ''));
+        const savedAmount = Number(totalDr || 0);
+        const isEditVoucher = editingVoucherId !== null;
+        setSaveSuccessModal({
+          title: isEditVoucher ? 'व्हाउचर अपडेट झाले!' : 'व्हाउचर सेव्ह झाले!',
+          subtitle: isEditVoucher ? 'व्हाउचर यशस्वीरित्या अपडेट झाले!' : 'व्हाउचर यशस्वीरित्या सेव्ह झाले!',
+          badges: savedVoucherNo ? [{ label: 'व्हाउचर क्र.', value: savedVoucherNo, tone: 'emerald' }] : undefined,
+          details: [{ label: 'प्रकार', value: String(voucherType || '') }],
+          amountLabel: savedAmount > 0 ? 'एकूण रक्कम' : undefined,
+          amountValue: savedAmount > 0 ? `₹${savedAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+        });
         cancelEdit();
         if (isListModalOpen) {
           fetchVouchers();
@@ -1836,7 +1848,10 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
       const resData = await response.json().catch(() => null);
 
       if (response.ok) {
-        alert(resData?.message || "व्हाउचर यशस्वीरित्या डिलीट झाले!");
+        setSaveSuccessModal({
+          title: 'व्हाउचर डिलीट झाले!',
+          subtitle: resData?.message || 'व्हाउचर यशस्वीरित्या डिलीट झाले!',
+        });
         fetchVouchers();
       } else {
         alert(resData?.message || resData || "व्हाउचर डिलीट करण्यात त्रुटी आली.");
@@ -3012,6 +3027,11 @@ export default function VoucherMaster({ onNavigate }: VoucherMasterProps = {}) {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

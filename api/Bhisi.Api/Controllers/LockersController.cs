@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class LockersController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -24,14 +28,15 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetLockers([FromQuery] int? branchId, [FromQuery] string? cabinetNo, [FromQuery] string? status)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.Lockers
                 .Include(l => l.LockerType)
                 .Include(l => l.Branch)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(l => l.BranchID == branchId.Value);
+                query = query.Where(l => l.BranchID == effBranch.Value);
             }
             if (!string.IsNullOrWhiteSpace(cabinetNo))
             {
@@ -102,10 +107,11 @@ namespace Bhisi.Api.Controllers
         [HttpGet("Cabinets")]
         public async Task<ActionResult<IEnumerable<string>>> GetCabinets([FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.Lockers.AsQueryable();
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(l => l.BranchID == branchId.Value);
+                query = query.Where(l => l.BranchID == effBranch.Value);
             }
 
             var cabinets = await query
@@ -121,13 +127,14 @@ namespace Bhisi.Api.Controllers
         [HttpGet("RackOverview")]
         public async Task<ActionResult<object>> GetRackOverview([FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.Lockers
                 .Include(l => l.LockerType)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(l => l.BranchID == branchId.Value);
+                query = query.Where(l => l.BranchID == effBranch.Value);
             }
 
             var lockersList = await query
@@ -198,6 +205,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर सापडला नाही." });
             }
+            if (!User.CanAccessBranch(locker.BranchID)) return Forbid();
 
             return Ok(locker);
         }
@@ -210,6 +218,8 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest(new { message = "लॉकर क्रमांक आवश्यक आहे." });
             }
+
+            locker.BranchID = User.ResolveRequiredBranchId(locker.BranchID);
 
             bool exists = await _context.Lockers.AnyAsync(l => 
                 l.BranchID == locker.BranchID && 
@@ -236,6 +246,8 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest(new { message = "क्रमांकांची मर्यादा कमाल २०० लॉकर्स असावी." });
             }
+
+            dto.BranchID = User.ResolveRequiredBranchId(dto.BranchID);
 
             var createdLockers = new List<Locker>();
             for (int i = dto.StartNo; i <= dto.EndNo; i++)
@@ -288,6 +300,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर सापडला नाही." });
             }
+            if (!User.CanAccessBranch(existing.BranchID)) return Forbid();
 
             existing.CabinetNo = locker.CabinetNo;
             existing.LockerNo = locker.LockerNo;
@@ -310,6 +323,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "लॉकर सापडला नाही." });
             }
+            if (!User.CanAccessBranch(locker.BranchID)) return Forbid();
 
             bool hasAllotments = await _context.LockerAllotments.AnyAsync(a => a.LockerID == id);
             if (hasAllotments)

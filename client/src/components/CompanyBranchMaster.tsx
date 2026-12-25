@@ -14,6 +14,7 @@ import {
   Building,
   RotateCcw
 } from 'lucide-react';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface CompanyBranch {
   branchID: number;
@@ -48,7 +49,7 @@ export default function CompanyBranchMaster() {
     status: true
   });
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const API_URL = '/api/BranchMaster';
 
@@ -92,7 +93,6 @@ export default function CompanyBranchMaster() {
       status: branch.status
     });
     setErrorMsg('');
-    setSuccessMsg('');
 
     if (formContainerRef.current) {
       formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -123,13 +123,11 @@ export default function CompanyBranchMaster() {
       status: true
     });
     setErrorMsg('');
-    setSuccessMsg('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    setSuccessMsg('');
 
     try {
       const url = editingId ? `${API_URL}/${editingId}` : API_URL;
@@ -146,7 +144,11 @@ export default function CompanyBranchMaster() {
       });
 
       if (response.ok) {
-        setSuccessMsg(editingId ? "कंपनी शाखा यशस्वीरित्या अपडेट केली!" : "कंपनी शाखा यशस्वीरित्या जोडली!");
+        const wasEdit = Boolean(editingId);
+        setSaveSuccessModal({
+          title: wasEdit ? 'कंपनी शाखा अपडेट केली!' : 'कंपनी शाखा जोडली!',
+          subtitle: wasEdit ? 'कंपनी शाखा यशस्वीरित्या अपडेट केली!' : 'कंपनी शाखा यशस्वीरित्या जोडली!',
+        });
         fetchBranches();
         handleCancel();
       } else {
@@ -164,7 +166,6 @@ export default function CompanyBranchMaster() {
       return;
     }
     setErrorMsg('');
-    setSuccessMsg('');
 
     try {
       const response = await fetch(`${API_URL}/${id}`, {
@@ -172,7 +173,10 @@ export default function CompanyBranchMaster() {
       });
 
       if (response.ok) {
-        setSuccessMsg("कंपनी शाखा यशस्वीरित्या डिलीट केली!");
+        setSaveSuccessModal({
+          title: 'कंपनी शाखा डिलीट केली!',
+          subtitle: 'कंपनी शाखा यशस्वीरित्या डिलीट केली!',
+        });
         fetchBranches();
       } else {
         const text = await response.text();
@@ -215,16 +219,6 @@ export default function CompanyBranchMaster() {
       </div>
 
       {/* Messages */}
-      {successMsg && (
-        <div className="mb-2 p-2 bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-sm text-[11px] font-bold flex justify-between items-center animate-fade-in">
-          <div className="flex items-center gap-1.5">
-            <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
-            <span>{successMsg}</span>
-          </div>
-          <button onClick={() => setSuccessMsg('')} className="text-emerald-700 font-bold hover:text-emerald-900 cursor-pointer">✕</button>
-        </div>
-      )}
-
       {errorMsg && (
         <div className="mb-2 p-2 bg-red-50 text-red-800 border border-red-300 rounded-sm text-[11px] font-bold flex justify-between items-center animate-fade-in">
           <div className="flex items-center gap-1.5">
@@ -532,6 +526,11 @@ export default function CompanyBranchMaster() {
           </table>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

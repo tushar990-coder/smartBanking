@@ -21,6 +21,7 @@ export const REPORT_TAB_TITLES: Record<string, string> = {
   'balance-sheet': 'ताळेबंद पत्रक',
   'balance-sheet-form-n': 'ताळेबंद पत्रक - नमुना न',
   'ibt-reconciliation-report': 'आंतर-शाखा ताळमेळ अहवाल',
+  'branch-comparative-mis-report': 'शाखानिहाय तुलनात्मक MIS अहवाल',
   'swanidhi-report': 'स्वनिधी व कमाल उचल अहवाल',
   'regulatory-mis-report': 'पतसंस्था नियामक मंडळ MIS अहवाल',
   'crr-report': 'CRR रोख राखीव प्रमाण अहवाल',

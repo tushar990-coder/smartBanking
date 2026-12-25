@@ -26,7 +26,7 @@ import CbsDateInput from './common/CbsDateInput';
 import { useOpeningBalanceLock } from '../hooks/useOpeningBalanceLock';
 import OpeningBalanceLockBanner from './OpeningBalanceLockBanner';
 import { useAuth } from '../context/AuthContext';
-import { isHeadOfficeUser, getLockedBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Member extends MemberOption {}
@@ -73,7 +73,7 @@ interface ShareOpeningBalanceBulkProps {
 }
 
 const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwitchToSingle }) => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
   const obLock = useOpeningBalanceLock();
@@ -223,7 +223,7 @@ const ShareOpeningBalanceBulk: React.FC<ShareOpeningBalanceBulkProps> = ({ onSwi
 
   const fetchSchemes = async () => {
     try {
-      const activeBranch = !isHOUser && lockedBranchId ? lockedBranchId : (user?.branchID || 1);
+      const activeBranch = resolveWriteBranchId(user, globalBranchId);
       const res = await fetch(`/api/ShareSchemes?branchId=${activeBranch}`, { headers: getAuthHeaders() });
       if (res.ok) {
         const data = await res.json();

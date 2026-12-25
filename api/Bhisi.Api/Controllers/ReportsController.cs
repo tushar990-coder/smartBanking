@@ -804,9 +804,15 @@ namespace Bhisi.Api.Controllers
                 string cashDrCr = cashDetail?.DrCr ?? "";
 
                 var nonCashDetails = v.VoucherDetails.Where(vd => !cashLedgerIds.Contains(vd.LedgerID)).ToList();
-                decimal totalNonCashDr = nonCashDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
-                decimal totalNonCashCr = nonCashDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
                 bool isPureCashPremature = IsPureCashPrematureReversalVoucher(v, cashLedgerIds);
+                Dictionary<VoucherDetail, decimal>? cashAllocMap = null;
+                if (!isPureCashPremature && cashDetail != null)
+                {
+                    var targetLines = cashDrCr == "Cr"
+                        ? nonCashDetails.Where(vd => vd.DrCr == "Dr").ToList()
+                        : nonCashDetails.Where(vd => vd.DrCr == "Cr").ToList();
+                    cashAllocMap = AllocateExactProportionalCash(targetLines, cashAmountInVoucher);
+                }
 
                 foreach (var vd in nonCashDetails)
                 {
@@ -848,17 +854,8 @@ namespace Bhisi.Api.Controllers
                         // Payment Voucher: Cash is being paid out
                         if (vd.DrCr == "Dr")
                         {
-                            if (totalNonCashDr > 0)
-                            {
-                                decimal proportion = vd.Amount / totalNonCashDr;
-                                cashAmt = Math.Min(vd.Amount, cashAmountInVoucher * proportion);
-                                transferAmt = vd.Amount - cashAmt;
-                            }
-                            else
-                            {
-                                cashAmt = Math.Min(vd.Amount, cashAmountInVoucher);
-                                transferAmt = vd.Amount - cashAmt;
-                            }
+                            cashAmt = cashAllocMap != null && cashAllocMap.TryGetValue(vd, out var aDr) ? aDr : 0m;
+                            transferAmt = Math.Round(vd.Amount - cashAmt, 2);
                         }
                         else
                         {
@@ -871,17 +868,8 @@ namespace Bhisi.Api.Controllers
                         // Receipt Voucher: Cash is being received
                         if (vd.DrCr == "Cr")
                         {
-                            if (totalNonCashCr > 0)
-                            {
-                                decimal proportion = vd.Amount / totalNonCashCr;
-                                cashAmt = Math.Min(vd.Amount, cashAmountInVoucher * proportion);
-                                transferAmt = vd.Amount - cashAmt;
-                            }
-                            else
-                            {
-                                cashAmt = Math.Min(vd.Amount, cashAmountInVoucher);
-                                transferAmt = vd.Amount - cashAmt;
-                            }
+                            cashAmt = cashAllocMap != null && cashAllocMap.TryGetValue(vd, out var aCr) ? aCr : 0m;
+                            transferAmt = Math.Round(vd.Amount - cashAmt, 2);
                         }
                         else
                         {
@@ -1414,9 +1402,15 @@ namespace Bhisi.Api.Controllers
                         string cashDrCr = cashDetail?.DrCr ?? "";
 
                         var nonCashDetails = v.VoucherDetails.Where(vd => !cashLedgerIds.Contains(vd.LedgerID)).ToList();
-                        decimal totalNonCashDr = nonCashDetails.Where(vd => vd.DrCr == "Dr").Sum(vd => vd.Amount);
-                        decimal totalNonCashCr = nonCashDetails.Where(vd => vd.DrCr == "Cr").Sum(vd => vd.Amount);
                         bool isPureCashPremature = IsPureCashPrematureReversalVoucher(v, cashLedgerIds);
+                        Dictionary<VoucherDetail, decimal>? cashAllocMap = null;
+                        if (!isPureCashPremature && cashDetail != null)
+                        {
+                            var targetLines = cashDrCr == "Cr"
+                                ? nonCashDetails.Where(vd => vd.DrCr == "Dr").ToList()
+                                : nonCashDetails.Where(vd => vd.DrCr == "Cr").ToList();
+                            cashAllocMap = AllocateExactProportionalCash(targetLines, cashAmountInVoucher);
+                        }
 
                         foreach (var vd in nonCashDetails)
                         {
@@ -1460,17 +1454,8 @@ namespace Bhisi.Api.Controllers
                                 // Payment Voucher: Cash is being paid out
                                 if (vd.DrCr == "Dr")
                                 {
-                                    if (totalNonCashDr > 0)
-                                    {
-                                        decimal proportion = vd.Amount / totalNonCashDr;
-                                        cashAmt = Math.Min(vd.Amount, cashAmountInVoucher * proportion);
-                                        transferAmt = vd.Amount - cashAmt;
-                                    }
-                                    else
-                                    {
-                                        cashAmt = Math.Min(vd.Amount, cashAmountInVoucher);
-                                        transferAmt = vd.Amount - cashAmt;
-                                    }
+                                    cashAmt = cashAllocMap != null && cashAllocMap.TryGetValue(vd, out var aDr) ? aDr : 0m;
+                                    transferAmt = Math.Round(vd.Amount - cashAmt, 2);
                                 }
                                 else
                                 {
@@ -1483,17 +1468,8 @@ namespace Bhisi.Api.Controllers
                                 // Receipt Voucher: Cash is being received
                                 if (vd.DrCr == "Cr")
                                 {
-                                    if (totalNonCashCr > 0)
-                                    {
-                                        decimal proportion = vd.Amount / totalNonCashCr;
-                                        cashAmt = Math.Min(vd.Amount, cashAmountInVoucher * proportion);
-                                        transferAmt = vd.Amount - cashAmt;
-                                    }
-                                    else
-                                    {
-                                        cashAmt = Math.Min(vd.Amount, cashAmountInVoucher);
-                                        transferAmt = vd.Amount - cashAmt;
-                                    }
+                                    cashAmt = cashAllocMap != null && cashAllocMap.TryGetValue(vd, out var aCr) ? aCr : 0m;
+                                    transferAmt = Math.Round(vd.Amount - cashAmt, 2);
                                 }
                                 else
                                 {
@@ -15700,6 +15676,80 @@ namespace Bhisi.Api.Controllers
             };
         }
 
+        private static Dictionary<VoucherDetail, decimal> AllocateExactProportionalCash(
+            List<VoucherDetail> targetSideLines,
+            decimal cashAmountInVoucher)
+        {
+            var result = new Dictionary<VoucherDetail, decimal>(targetSideLines.Count);
+            if (targetSideLines.Count == 0)
+            {
+                return result;
+            }
+
+            if (cashAmountInVoucher <= 0m)
+            {
+                foreach (var line in targetSideLines) result[line] = 0m;
+                return result;
+            }
+
+            decimal totalSide = targetSideLines.Sum(l => l.Amount);
+            if (totalSide <= 0m)
+            {
+                foreach (var line in targetSideLines) result[line] = 0m;
+                return result;
+            }
+
+            decimal targetCash = Math.Round(Math.Min(cashAmountInVoucher, totalSide), 2, MidpointRounding.AwayFromZero);
+            if (targetCash >= Math.Round(totalSide, 2, MidpointRounding.AwayFromZero))
+            {
+                foreach (var line in targetSideLines) result[line] = Math.Round(line.Amount, 2, MidpointRounding.AwayFromZero);
+                return result;
+            }
+
+            var items = new List<(VoucherDetail Line, decimal Allocated, decimal Remainder)>(targetSideLines.Count);
+            decimal sumBase = 0m;
+            foreach (var line in targetSideLines)
+            {
+                decimal raw = targetCash * (line.Amount / totalSide);
+                decimal baseAmt = Math.Min(Math.Round(line.Amount, 2, MidpointRounding.AwayFromZero), Math.Floor(raw * 100m) / 100m);
+                items.Add((line, baseAmt, raw - baseAmt));
+                sumBase += baseAmt;
+            }
+
+            int remainingPaise = (int)Math.Round((targetCash - sumBase) * 100m, MidpointRounding.AwayFromZero);
+            var order = Enumerable.Range(0, items.Count)
+                .OrderByDescending(i => items[i].Remainder)
+                .ThenByDescending(i => items[i].Line.Amount)
+                .ToList();
+
+            int safety = 0;
+            while (remainingPaise > 0 && safety < order.Count * 2)
+            {
+                bool progressed = false;
+                foreach (int idx in order)
+                {
+                    if (remainingPaise <= 0) break;
+                    var cur = items[idx];
+                    decimal maxLine = Math.Round(cur.Line.Amount, 2, MidpointRounding.AwayFromZero);
+                    if (cur.Allocated + 0.01m <= maxLine)
+                    {
+                        items[idx] = (cur.Line, cur.Allocated + 0.01m, cur.Remainder);
+                        remainingPaise--;
+                        progressed = true;
+                    }
+                }
+                if (!progressed) break;
+                safety++;
+            }
+
+            foreach (var item in items)
+            {
+                result[item.Line] = item.Allocated;
+            }
+
+            return result;
+        }
+
         private static List<RdReportRowDto> SortRdReportRows(List<RdReportRowDto> rows)
         {
             return rows
@@ -15711,6 +15761,312 @@ namespace Bhisi.Api.Controllers
                 .ThenBy(r => r.AccountNo, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(r => r.RdAccountID)
                 .ToList();
+        }
+
+        // GET: api/Reports/BranchComparativeMis?asOnDate=2026-12-25&financialYearId=1
+        [HttpGet("BranchComparativeMis")]
+        public async Task<IActionResult> GetBranchComparativeMis(
+            [FromQuery] DateTime? asOnDate,
+            [FromQuery] int? financialYearId)
+        {
+            try
+            {
+                bool isHoAdmin = User.IsHeadOfficeAdmin();
+                int? scopedBranchId = isHoAdmin ? (int?)null : User.GetOperatingBranchId();
+
+                DateTime targetDate = User.ResolveReportDateOrDefault(asOnDate, Request, null).Date;
+                DateTime cutoffEnd = targetDate.AddDays(1);
+
+                var fyBaseline = await Helpers.FinancialYearBaselineHelper.ResolveBaselineAsync(_context, targetDate, financialYearId, scopedBranchId);
+                var activeFy = fyBaseline.TargetFinancialYearId > 0
+                    ? await _context.FinancialYears.AsNoTracking().FirstOrDefaultAsync(f => f.FinancialYearID == fyBaseline.TargetFinancialYearId)
+                    : await Helpers.FinancialYearResolverHelper.ResolveActiveFinancialYearAsync(_context, targetDate, financialYearId, User);
+
+                DateTime fyStart = activeFy?.StartDate.Date ?? new DateTime(targetDate.Month >= 4 ? targetDate.Year : targetDate.Year - 1, 4, 1);
+                int baselineFyId = fyBaseline.BaselineFinancialYearId > 0
+                    ? fyBaseline.BaselineFinancialYearId
+                    : (activeFy?.FinancialYearID ?? 0);
+
+                var branchesQuery = _context.Branches.AsNoTracking().Where(b => b.IsActive);
+                if (!isHoAdmin && scopedBranchId.HasValue && scopedBranchId.Value > 0)
+                {
+                    branchesQuery = branchesQuery.Where(b => b.BranchID == scopedBranchId.Value);
+                }
+                var branches = await branchesQuery.OrderBy(b => b.BranchID).ToListAsync();
+                var branchIdSet = branches.Select(b => b.BranchID).ToHashSet();
+
+                // Preload IBT ledger IDs once
+                var ibtLedgerIds = (await _context.Ledgers
+                    .AsNoTracking()
+                    .Where(l => l.IsActive &&
+                                (l.LedgerName.Contains("आंतर-शाखा") ||
+                                 l.LedgerName.Contains("IBT") ||
+                                 l.LedgerName.Contains("Inter-Branch") ||
+                                 l.LedgerCode == Helpers.IbtLedgerHelper.StandardIbtLedgerCode))
+                    .Select(l => l.LedgerID)
+                    .ToListAsync())
+                    .ToHashSet();
+
+                foreach (var b in branches)
+                {
+                    if (b.DefaultIbtLedgerID.HasValue && b.DefaultIbtLedgerID.Value > 0)
+                    {
+                        ibtLedgerIds.Add(b.DefaultIbtLedgerID.Value);
+                    }
+                }
+
+                // Preload Income & Expense ledger IDs once for FY Net Profit/Loss
+                var incomeExpenseLedgers = await (
+                    from l in _context.Ledgers.AsNoTracking()
+                    join g in _context.AccountGroups.AsNoTracking() on l.GroupID equals g.GroupID
+                    where g.NatureOfGroup == "Income" || g.NatureOfGroup == "Expenses"
+                    select new { l.LedgerID, g.NatureOfGroup }
+                ).ToListAsync();
+
+                var incomeLedgerIds = incomeExpenseLedgers
+                    .Where(x => x.NatureOfGroup == "Income")
+                    .Select(x => x.LedgerID)
+                    .ToHashSet();
+                var expenseLedgerIds = incomeExpenseLedgers
+                    .Where(x => x.NatureOfGroup == "Expenses")
+                    .Select(x => x.LedgerID)
+                    .ToHashSet();
+
+                // Preload Member -> Branch map (used for ShareAccounts with null BranchID)
+                var memberRows = await _context.Members
+                    .AsNoTracking()
+                    .Select(m => new { m.MemberID, m.BranchID, m.Status, m.JoiningDate })
+                    .ToListAsync();
+                var memberBranchMap = memberRows.ToDictionary(m => m.MemberID, m => m.BranchID);
+
+                // Preload deposit/share datasets scoped to visible branches
+                var shareRows = await _context.ShareAccounts
+                    .AsNoTracking()
+                    .Where(s => s.Status == "Active" && s.OpeningDate < cutoffEnd)
+                    .Select(s => new { s.BranchID, s.MemberId, s.TotalShareAmount })
+                    .ToListAsync();
+
+                var savingByBranch = await _context.SavingAccountMasters
+                    .AsNoTracking()
+                    .Where(s => branchIdSet.Contains(s.BranchID) && s.Status == "Active" && s.OpeningDate < cutoffEnd)
+                    .GroupBy(s => s.BranchID)
+                    .Select(g => new { BranchID = g.Key, Total = g.Sum(x => x.CurrentBalance) })
+                    .ToDictionaryAsync(x => x.BranchID, x => x.Total);
+
+                var fdByBranch = await _context.FdAccounts
+                    .AsNoTracking()
+                    .Where(f => branchIdSet.Contains(f.BranchID) && f.Status == "Active" && f.OpeningDate < cutoffEnd)
+                    .GroupBy(f => f.BranchID)
+                    .Select(g => new { BranchID = g.Key, Total = g.Sum(x => x.DepositAmount) })
+                    .ToDictionaryAsync(x => x.BranchID, x => x.Total);
+
+                var rdByBranch = await _context.RdAccounts
+                    .AsNoTracking()
+                    .Where(r => branchIdSet.Contains(r.BranchID) && r.Status == "Active" && r.OpeningDate < cutoffEnd)
+                    .GroupBy(r => r.BranchID)
+                    .Select(g => new { BranchID = g.Key, Total = g.Sum(x => x.TotalDepositedAmount) })
+                    .ToDictionaryAsync(x => x.BranchID, x => x.Total);
+
+                var pigmyByBranch = await _context.PigmyAccounts
+                    .AsNoTracking()
+                    .Where(p => branchIdSet.Contains(p.BranchID) && p.Status == "Active" && p.OpeningDate < cutoffEnd)
+                    .GroupBy(p => p.BranchID)
+                    .Select(g => new { BranchID = g.Key, Total = g.Sum(x => x.TotalDepositedAmount) })
+                    .ToDictionaryAsync(x => x.BranchID, x => x.Total);
+
+                // Loan as-of snapshots via LoanOpeningQueryHelper
+                Dictionary<int, (int Count, decimal Outstanding)> loanByBranch;
+                try
+                {
+                    var loanSnaps = await LoanOpeningQueryHelper.GetLoanSnapshotsAsync(
+                        _context,
+                        branchId: scopedBranchId,
+                        effectiveCutoffDate: targetDate,
+                        useAsOfSnapshot: true);
+
+                    loanByBranch = loanSnaps
+                        .Where(s => branchIdSet.Contains(s.BranchID))
+                        .GroupBy(s => s.BranchID)
+                        .ToDictionary(
+                            g => g.Key,
+                            g => (g.Count(), g.Sum(x => x.OpeningPrincipalBalance)));
+                }
+                catch
+                {
+                    loanByBranch = await _context.LoanAccounts
+                        .AsNoTracking()
+                        .Where(l => branchIdSet.Contains(l.BranchID) && l.Status == "Active")
+                        .GroupBy(l => l.BranchID)
+                        .Select(g => new { BranchID = g.Key, Count = g.Count(), Total = g.Sum(x => x.PrincipalBalance) })
+                        .ToDictionaryAsync(x => x.BranchID, x => (x.Count, x.Total));
+                }
+
+                // Preload Cash & IBT opening balances and FY Income/Expense totals
+                var allBranchObs = await _context.BranchLedgerOpeningBalances
+                    .AsNoTracking()
+                    .Where(ob => branchIdSet.Contains(ob.BranchID) &&
+                                 (baselineFyId == 0 || ob.FinancialYearID == baselineFyId))
+                    .ToListAsync();
+
+                var fyPlVouchers = await _context.VoucherDetails
+                    .AsNoTracking()
+                    .Where(vd => vd.Voucher != null &&
+                                 vd.Voucher.Status == "Approved" &&
+                                 branchIdSet.Contains(vd.Voucher.BranchID) &&
+                                 vd.Voucher.VoucherDate >= fyStart &&
+                                 vd.Voucher.VoucherDate < cutoffEnd &&
+                                 (incomeLedgerIds.Contains(vd.LedgerID) || expenseLedgerIds.Contains(vd.LedgerID)))
+                    .Select(vd => new { vd.Voucher!.BranchID, vd.LedgerID, vd.DrCr, vd.Amount })
+                    .ToListAsync();
+
+                var rows = new List<BranchComparativeMisRowDto>();
+                int sr = 1;
+
+                foreach (var b in branches)
+                {
+                    int activeMembers = memberRows.Count(m => m.BranchID == b.BranchID && m.Status != "Closed" && m.JoiningDate < cutoffEnd);
+
+                    decimal shareCapital = shareRows
+                        .Where(s => (s.BranchID ?? (memberBranchMap.TryGetValue(s.MemberId, out var mb) ? mb : 0)) == b.BranchID)
+                        .Sum(s => s.TotalShareAmount);
+
+                    decimal savingBal = savingByBranch.TryGetValue(b.BranchID, out var sv) ? sv : 0m;
+                    decimal fdBal = fdByBranch.TryGetValue(b.BranchID, out var fd) ? fd : 0m;
+                    decimal rdBal = rdByBranch.TryGetValue(b.BranchID, out var rd) ? rd : 0m;
+                    decimal pigmyBal = pigmyByBranch.TryGetValue(b.BranchID, out var pg) ? pg : 0m;
+                    decimal totalDeposits = Math.Round(savingBal + fdBal + rdBal + pigmyBal, 2);
+
+                    var (activeLoans, loanOutstanding) = loanByBranch.TryGetValue(b.BranchID, out var ln) ? ln : (0, 0m);
+                    loanOutstanding = Math.Round(loanOutstanding, 2);
+
+                    decimal cdRatio = totalDeposits > 0m ? Math.Round((loanOutstanding / totalDeposits) * 100m, 2) : 0m;
+
+                    // Cash balance as of targetDate
+                    var cashLedgerIds = await Helpers.CashLedgerHelper.GetCashLedgerIdsForBranchAsync(_context, b.BranchID);
+                    if (cashLedgerIds == null || !cashLedgerIds.Any())
+                    {
+                        int singleCashId = await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, b.BranchID);
+                        cashLedgerIds = new HashSet<int> { singleCashId };
+                    }
+
+                    decimal cashOb = allBranchObs
+                        .Where(ob => ob.BranchID == b.BranchID && cashLedgerIds.Contains(ob.LedgerID))
+                        .Sum(ob => ob.OpeningBalanceType == "Dr" ? ob.OpeningBalance : -ob.OpeningBalance);
+
+                    var cashQuery = _context.VoucherDetails
+                        .AsNoTracking()
+                        .Where(vd => cashLedgerIds.Contains(vd.LedgerID) &&
+                                     vd.Voucher != null &&
+                                     vd.Voucher.Status == "Approved" &&
+                                     vd.Voucher.BranchID == b.BranchID &&
+                                     vd.Voucher.VoucherDate < cutoffEnd);
+
+                    if (fyBaseline.BaselineStartDate.HasValue)
+                    {
+                        cashQuery = cashQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
+                    }
+
+                    decimal cashDr = await cashQuery.Where(vd => vd.DrCr == "Dr").SumAsync(vd => (decimal?)vd.Amount) ?? 0m;
+                    decimal cashCr = await cashQuery.Where(vd => vd.DrCr == "Cr").SumAsync(vd => (decimal?)vd.Amount) ?? 0m;
+                    decimal cashBalance = Math.Round(cashOb + cashDr - cashCr, 2);
+
+                    // IBT net position as of targetDate
+                    decimal ibtNet = 0m;
+                    if (ibtLedgerIds.Count > 0)
+                    {
+                        decimal ibtOb = allBranchObs
+                            .Where(ob => ob.BranchID == b.BranchID && ibtLedgerIds.Contains(ob.LedgerID))
+                            .Sum(ob => ob.OpeningBalanceType == "Dr" ? ob.OpeningBalance : -ob.OpeningBalance);
+
+                        var ibtQuery = _context.VoucherDetails
+                            .AsNoTracking()
+                            .Where(vd => ibtLedgerIds.Contains(vd.LedgerID) &&
+                                         vd.Voucher != null &&
+                                         vd.Voucher.Status == "Approved" &&
+                                         vd.Voucher.BranchID == b.BranchID &&
+                                         vd.Voucher.VoucherDate < cutoffEnd);
+
+                        if (fyBaseline.BaselineStartDate.HasValue)
+                        {
+                            ibtQuery = ibtQuery.Where(vd => vd.Voucher != null && vd.Voucher.VoucherDate >= fyBaseline.BaselineStartDate.Value);
+                        }
+
+                        decimal ibtDr = await ibtQuery.Where(vd => vd.DrCr == "Dr").SumAsync(vd => (decimal?)vd.Amount) ?? 0m;
+                        decimal ibtCr = await ibtQuery.Where(vd => vd.DrCr == "Cr").SumAsync(vd => (decimal?)vd.Amount) ?? 0m;
+                        ibtNet = Math.Round(ibtOb + ibtDr - ibtCr, 2);
+                    }
+
+                    // Net Profit / Loss for current FY up to targetDate
+                    var bPl = fyPlVouchers.Where(v => v.BranchID == b.BranchID);
+                    decimal totalIncome = bPl.Where(v => incomeLedgerIds.Contains(v.LedgerID))
+                        .Sum(v => v.DrCr == "Cr" ? v.Amount : -v.Amount);
+                    decimal totalExpense = bPl.Where(v => expenseLedgerIds.Contains(v.LedgerID))
+                        .Sum(v => v.DrCr == "Dr" ? v.Amount : -v.Amount);
+                    decimal netProfitLoss = Math.Round(totalIncome - totalExpense, 2);
+
+                    rows.Add(new BranchComparativeMisRowDto
+                    {
+                        SrNo = sr++,
+                        BranchID = b.BranchID,
+                        BranchCode = b.BranchCode,
+                        BranchName = b.BranchName,
+                        BranchType = b.BranchType ?? "Branch",
+                        ActiveMembers = activeMembers,
+                        ShareCapital = Math.Round(shareCapital, 2),
+                        SavingBalance = Math.Round(savingBal, 2),
+                        FdBalance = Math.Round(fdBal, 2),
+                        RdBalance = Math.Round(rdBal, 2),
+                        PigmyBalance = Math.Round(pigmyBal, 2),
+                        TotalDeposits = totalDeposits,
+                        ActiveLoanAccounts = activeLoans,
+                        TotalLoanOutstanding = loanOutstanding,
+                        CdRatio = cdRatio,
+                        CashBalance = cashBalance,
+                        IbtNetPosition = ibtNet,
+                        NetProfitLoss = netProfitLoss
+                    });
+                }
+
+                decimal sumDeposits = Math.Round(rows.Sum(r => r.TotalDeposits), 2);
+                decimal sumLoans = Math.Round(rows.Sum(r => r.TotalLoanOutstanding), 2);
+                decimal sumIbtNet = Math.Round(rows.Sum(r => r.IbtNetPosition), 2);
+
+                var totals = new BranchComparativeMisTotalsDto
+                {
+                    BranchCount = rows.Count,
+                    ActiveMembers = rows.Sum(r => r.ActiveMembers),
+                    ShareCapital = Math.Round(rows.Sum(r => r.ShareCapital), 2),
+                    SavingBalance = Math.Round(rows.Sum(r => r.SavingBalance), 2),
+                    FdBalance = Math.Round(rows.Sum(r => r.FdBalance), 2),
+                    RdBalance = Math.Round(rows.Sum(r => r.RdBalance), 2),
+                    PigmyBalance = Math.Round(rows.Sum(r => r.PigmyBalance), 2),
+                    TotalDeposits = sumDeposits,
+                    ActiveLoanAccounts = rows.Sum(r => r.ActiveLoanAccounts),
+                    TotalLoanOutstanding = sumLoans,
+                    CdRatio = sumDeposits > 0m ? Math.Round((sumLoans / sumDeposits) * 100m, 2) : 0m,
+                    CashBalance = Math.Round(rows.Sum(r => r.CashBalance), 2),
+                    IbtNetPosition = sumIbtNet,
+                    NetProfitLoss = Math.Round(rows.Sum(r => r.NetProfitLoss), 2),
+                    IsIbtTallied = Math.Abs(sumIbtNet) < 0.01m
+                };
+
+                var response = new BranchComparativeMisResponseDto
+                {
+                    AsOnDate = targetDate.ToString("yyyy-MM-dd"),
+                    FinancialYearCode = activeFy?.YearCode ?? string.Empty,
+                    FinancialYearStart = fyStart.ToString("yyyy-MM-dd"),
+                    IsConsolidated = isHoAdmin,
+                    ScopeLabel = isHoAdmin ? "सर्व सक्रिय शाखा (एकत्रित)" : (branches.FirstOrDefault()?.BranchName ?? "स्वतःची शाखा"),
+                    Rows = rows,
+                    Totals = totals
+                };
+
+                return Ok(response);
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = "शाखानिहाय तुलनात्मक MIS अहवाल तयार करताना त्रुटी आली: " + ex.Message });
+            }
         }
     }
 
@@ -16111,5 +16467,57 @@ namespace Bhisi.Api.Controllers
         public decimal GrandTotalCollected { get; set; }
         public List<ClosedLoanReportRowDto> Rows { get; set; } = new();
         public List<ClosedLoanSchemeGroupDto> SchemeGroups { get; set; } = new();
+    }
+
+    public class BranchComparativeMisRowDto
+    {
+        public int SrNo { get; set; }
+        public int BranchID { get; set; }
+        public string BranchCode { get; set; } = string.Empty;
+        public string BranchName { get; set; } = string.Empty;
+        public string BranchType { get; set; } = "Branch";
+        public int ActiveMembers { get; set; }
+        public decimal ShareCapital { get; set; }
+        public decimal SavingBalance { get; set; }
+        public decimal FdBalance { get; set; }
+        public decimal RdBalance { get; set; }
+        public decimal PigmyBalance { get; set; }
+        public decimal TotalDeposits { get; set; }
+        public int ActiveLoanAccounts { get; set; }
+        public decimal TotalLoanOutstanding { get; set; }
+        public decimal CdRatio { get; set; }
+        public decimal CashBalance { get; set; }
+        public decimal IbtNetPosition { get; set; }
+        public decimal NetProfitLoss { get; set; }
+    }
+
+    public class BranchComparativeMisTotalsDto
+    {
+        public int BranchCount { get; set; }
+        public int ActiveMembers { get; set; }
+        public decimal ShareCapital { get; set; }
+        public decimal SavingBalance { get; set; }
+        public decimal FdBalance { get; set; }
+        public decimal RdBalance { get; set; }
+        public decimal PigmyBalance { get; set; }
+        public decimal TotalDeposits { get; set; }
+        public int ActiveLoanAccounts { get; set; }
+        public decimal TotalLoanOutstanding { get; set; }
+        public decimal CdRatio { get; set; }
+        public decimal CashBalance { get; set; }
+        public decimal IbtNetPosition { get; set; }
+        public decimal NetProfitLoss { get; set; }
+        public bool IsIbtTallied { get; set; }
+    }
+
+    public class BranchComparativeMisResponseDto
+    {
+        public string AsOnDate { get; set; } = string.Empty;
+        public string FinancialYearCode { get; set; } = string.Empty;
+        public string FinancialYearStart { get; set; } = string.Empty;
+        public bool IsConsolidated { get; set; }
+        public string ScopeLabel { get; set; } = string.Empty;
+        public List<BranchComparativeMisRowDto> Rows { get; set; } = new();
+        public BranchComparativeMisTotalsDto Totals { get; set; } = new();
     }
 

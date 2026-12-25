@@ -24,6 +24,7 @@ import {
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface InvestmentInstitution {
   institutionID: number;
@@ -46,7 +47,7 @@ const InvestmentInstitutionMaster: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -148,7 +149,6 @@ const InvestmentInstitutionMaster: React.FC = () => {
       isActive: true,
     });
     setError('');
-    setSuccess('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -160,17 +160,22 @@ const InvestmentInstitutionMaster: React.FC = () => {
 
     setSaving(true);
     setError('');
-    setSuccess('');
     try {
       if (isEditMode && editId) {
         await axios.put(`${API_URL}/InvestmentInstitutions/${editId}`, {
           ...formData,
           institutionID: editId,
         });
-        setSuccess('गुंतवणूक संस्था माहिती यशस्वीरीत्या अद्ययावत (Updated) झाली!');
+        setSaveSuccessModal({
+          title: 'गुंतवणूक संस्था अद्ययावत!',
+          subtitle: 'गुंतवणूक संस्था माहिती यशस्वीरीत्या अद्ययावत (Updated) झाली!',
+        });
       } else {
         await axios.post(`${API_URL}/InvestmentInstitutions`, formData);
-        setSuccess('नवीन गुंतवणूक संस्था यशस्वीरीत्या जतन (Saved) झाली!');
+        setSaveSuccessModal({
+          title: 'नवीन गुंतवणूक संस्था जतन!',
+          subtitle: 'नवीन गुंतवणूक संस्था यशस्वीरीत्या जतन (Saved) झाली!',
+        });
       }
       resetForm();
       fetchInstitutions();
@@ -196,7 +201,6 @@ const InvestmentInstitutionMaster: React.FC = () => {
       isActive: inst.isActive ?? true,
     });
     setError('');
-    setSuccess('');
     setShowListModal(false);
 
     if (formContainerRef.current) {
@@ -214,7 +218,10 @@ const InvestmentInstitutionMaster: React.FC = () => {
     if (!window.confirm('तुम्हाला खरोखर ही गुंतवणूक संस्था काढून टाकायची आहे का?')) return;
     try {
       await axios.delete(`${API_URL}/InvestmentInstitutions/${id}`);
-      setSuccess('गुंतवणूक संस्था यशस्वीरीत्या काढून टाकली!');
+      setSaveSuccessModal({
+        title: 'गुंतवणूक संस्था काढली!',
+        subtitle: 'गुंतवणूक संस्था यशस्वीरीत्या काढून टाकली!',
+      });
       fetchInstitutions();
     } catch (err: any) {
       setError(typeof err.response?.data === 'string' ? err.response.data : 'संस्था काढताना त्रुटी.');
@@ -226,7 +233,10 @@ const InvestmentInstitutionMaster: React.FC = () => {
     try {
       setLoading(true);
       const res = await axios.post(`${API_URL}/InvestmentInstitutions/SeedDefaults?branchId=1`);
-      setSuccess(res.data?.message || 'डीफॉल्ट बँका यशस्वीरीत्या जोडल्या!');
+      setSaveSuccessModal({
+        title: 'डीफॉल्ट बँका जोडल्या!',
+        subtitle: res.data?.message || 'डीफॉल्ट बँका यशस्वीरीत्या जोडल्या!',
+      });
       await fetchInstitutions();
     } catch (err: any) {
       setError(typeof err.response?.data === 'string' ? err.response.data : 'डीफॉल्ट बँका लोड करताना त्रुटी.');
@@ -408,14 +418,6 @@ const InvestmentInstitutionMaster: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">×</button>
         </div>
       )}
 
@@ -757,6 +759,11 @@ const InvestmentInstitutionMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

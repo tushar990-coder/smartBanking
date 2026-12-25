@@ -11,6 +11,7 @@ namespace Bhisi.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
+    [EnforceBranchScope]
     public class ShareCertificatesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -142,11 +143,12 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(c => c.ShareAccount != null && c.ShareAccount.MemberId == memberId.Value);
             }
 
-            if (branchId.HasValue && branchId.Value > 0)
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
                 query = query.Where(c =>
-                    (c.ShareAccount != null && c.ShareAccount.Member != null && c.ShareAccount.Member.BranchID == branchId.Value) ||
-                    (c.Customer != null && c.Customer.BranchID == branchId.Value));
+                    (c.ShareAccount != null && c.ShareAccount.Member != null && c.ShareAccount.Member.BranchID == effBranch.Value) ||
+                    (c.Customer != null && c.Customer.BranchID == effBranch.Value));
             }
 
             if (!string.IsNullOrWhiteSpace(status) && !status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
@@ -545,6 +547,14 @@ namespace Bhisi.Api.Controllers
                     member = await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.MemberID == account.MemberId);
                 }
 
+                int certBranch = member?.BranchID ?? member?.Customer?.BranchID ?? 0;
+                if (certBranch > 0 && !User.CanAccessBranch(certBranch))
+                {
+                    await dbTransaction.RollbackAsync();
+                    return Forbid();
+                }
+                request.BranchId = User.ResolveRequiredBranchId(request.BranchId > 0 ? request.BranchId : (certBranch > 0 ? certBranch : (int?)null));
+
                 decimal totalAmount = certificate.NumberOfShares * certificate.FaceValue;
 
                 // 1. Mark Certificate as Cancelled
@@ -683,8 +693,13 @@ namespace Bhisi.Api.Controllers
         [HttpPost("{id}/print")]
         public async Task<IActionResult> LogPrint(int id)
         {
-            var certificate = await _context.ShareCertificates.FindAsync(id);
+            var certificate = await _context.ShareCertificates
+                .Include(c => c.ShareAccount).ThenInclude(sa => sa!.Member)
+                .Include(c => c.Customer)
+                .FirstOrDefaultAsync(c => c.CertificateId == id);
             if (certificate == null) return NotFound("Certificate not found.");
+            int certBranch = certificate.ShareAccount?.Member?.BranchID ?? certificate.Customer?.BranchID ?? 0;
+            if (certBranch > 0 && !User.CanAccessBranch(certBranch)) return Forbid();
 
             certificate.PrintCount += 1;
             
@@ -715,8 +730,13 @@ namespace Bhisi.Api.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateCertificate(int id, [FromBody] UpdateCertificateRequest request)
         {
-            var certificate = await _context.ShareCertificates.FindAsync(id);
+            var certificate = await _context.ShareCertificates
+                .Include(c => c.ShareAccount).ThenInclude(sa => sa!.Member)
+                .Include(c => c.Customer)
+                .FirstOrDefaultAsync(c => c.CertificateId == id);
             if (certificate == null) return NotFound("Certificate not found.");
+            int certBranch = certificate.ShareAccount?.Member?.BranchID ?? certificate.Customer?.BranchID ?? 0;
+            if (certBranch > 0 && !User.CanAccessBranch(certBranch)) return Forbid();
 
             if (request.IssueDate.HasValue)
             {

@@ -649,6 +649,18 @@ namespace Bhisi.Api.Helpers
                 return new BadRequestObjectResult($"निवडलेली तारीख बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) मोडत असल्याने या तारखेवर खाते बंद करता येत नाही.");
             }
 
+            int opBranchMatured = currentUser.GetOperatingBranchId();
+            int counterBranchMatured = opBranchMatured > 0 ? opBranchMatured : (account.BranchID > 0 ? account.BranchID : 1);
+            string? maturedGuardErr = await TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                context,
+                new[] { account.BranchID, counterBranchMatured },
+                effClosureDate,
+                "आरडी मुदतपूर्ती खाते बंद");
+            if (maturedGuardErr != null)
+            {
+                return new BadRequestObjectResult(maturedGuardErr);
+            }
+
             if (customPayoutAmount.HasValue && customPayoutAmount.Value <= 0)
             {
                 return new BadRequestObjectResult("अंतिम देय परताव्याची रक्कम शून्य किंवा उणे असू शकत नाही.");
@@ -909,6 +921,18 @@ namespace Bhisi.Api.Helpers
             if (closedFy != null)
             {
                 return new BadRequestObjectResult($"निवडलेली तारीख बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) मोडत असल्याने या तारखेवर खाते बंद करता येत नाही.");
+            }
+
+            int opBranchPrem = currentUser.GetOperatingBranchId();
+            int counterBranchPrem = opBranchPrem > 0 ? opBranchPrem : (account.BranchID > 0 ? account.BranchID : 1);
+            string? premGuardErr = await TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                context,
+                new[] { account.BranchID, counterBranchPrem },
+                effClosureDate,
+                "आरडी मुदतपूर्व खाते बंद");
+            if (premGuardErr != null)
+            {
+                return new BadRequestObjectResult(premGuardErr);
             }
 
             if (customPayoutAmount.HasValue && customPayoutAmount.Value <= 0)
@@ -1187,6 +1211,18 @@ namespace Bhisi.Api.Helpers
             if (closedFy != null)
             {
                 return new BadRequestObjectResult($"निवडलेली तारीख बंद झालेल्या आर्थिक वर्षात ({closedFy.YearCode}) मोडत असल्याने या तारखेवर नूतनीकरण करता येत नाही.");
+            }
+
+            int opBranchRenew = currentUser.GetOperatingBranchId();
+            int counterBranchRenew = opBranchRenew > 0 ? opBranchRenew : (oldAccount.BranchID > 0 ? oldAccount.BranchID : 1);
+            string? renewGuardErr = await TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                context,
+                new[] { oldAccount.BranchID, counterBranchRenew },
+                effClosureDate,
+                "आरडी नूतनीकरण");
+            if (renewGuardErr != null)
+            {
+                return new BadRequestObjectResult(renewGuardErr);
             }
 
             if (customPayoutAmount.HasValue && customPayoutAmount.Value <= 0)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
@@ -12,6 +13,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class LockerSurrenderController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -25,6 +28,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<object>>> GetSurrenders([FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.LockerSurrenders
                 .AsNoTracking()
                 .AsSplitQuery()
@@ -33,9 +37,9 @@ namespace Bhisi.Api.Controllers
                 .Include(s => s.Voucher)
                 .AsQueryable();
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(s => s.BranchID == branchId.Value);
+                query = query.Where(s => s.BranchID == effBranch.Value);
             }
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             if (sessionCutoffEnd.HasValue)
@@ -96,6 +100,7 @@ namespace Bhisi.Api.Controllers
                 {
                     return NotFound(new { message = "व्हाउचर नोंद सापडली नाही." });
                 }
+                if (!User.CanAccessBranch(voucher.BranchID)) return Forbid();
 
                 return Ok(new
                 {
@@ -138,6 +143,8 @@ namespace Bhisi.Api.Controllers
                     }
                 });
             }
+
+            if (!User.CanAccessBranch(s.BranchID)) return Forbid();
 
             return Ok(new
             {
@@ -220,6 +227,17 @@ namespace Bhisi.Api.Controllers
             if (allotment == null)
             {
                 return BadRequest(new { message = "लॉकर खाते सापडले नाही." });
+            }
+            if (!User.CanAccessBranch(allotment.BranchID)) return Forbid();
+
+            string? surrenderGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                allotment.BranchID,
+                dto.SurrenderDate,
+                "लॉकर समर्पण (Surrender)");
+            if (surrenderGuardErr != null)
+            {
+                return BadRequest(new { message = surrenderGuardErr });
             }
 
             if (allotment.Status != "Active")

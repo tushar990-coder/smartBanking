@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
-import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import {
   Repeat,
   Layers,
@@ -66,7 +66,7 @@ const getMaxOpeningDate = () => {
 
 export default function RdOpeningBalanceMigration() {
   const obLock = useOpeningBalanceLock();
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const [customers, setCustomers] = useState<Customer[]>(() => {
     const c = getCachedMasterData<Customer[]>('/api/Customers?lightweight=true');
@@ -207,7 +207,7 @@ export default function RdOpeningBalanceMigration() {
       } else {
         setTimeout(() => customerSelectRef.current?.focus(), 80);
       }
-      fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
+      fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId), formData.rdSchemeID);
       if (editingAccountId === id) {
         resetForm(true);
       }
@@ -225,7 +225,7 @@ export default function RdOpeningBalanceMigration() {
 
   const fetchSchemes = async (bId?: number) => {
     try {
-      const activeBranch = bId !== undefined ? bId : (formData.branchID || 1);
+      const activeBranch = resolveBranchIdOrFallback(user, bId !== undefined ? bId : formData.branchID, globalBranchId);
       const res = await api.get(`/RdSchemes?branchId=${activeBranch}`);
       const raw = res.data;
       const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.value) ? raw.value : (Array.isArray(raw?.data) ? raw.data : []));
@@ -444,7 +444,7 @@ export default function RdOpeningBalanceMigration() {
   };
 
   const handleSchemeChange = (schemeId: string) => {
-    fetchNextAccountNo(formData.branchID || 1, schemeId);
+    fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId), schemeId);
     const selected = (Array.isArray(schemes) ? schemes : []).find((s) => s.rdSchemeID.toString() === schemeId);
     if (selected) {
       setFormData((prev) => {
@@ -491,7 +491,7 @@ export default function RdOpeningBalanceMigration() {
   const resetForm = (keepMessage = false) => {
     setEditingAccountId(null);
     setFormData({
-      branchID: formData.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId),
       customerID: '',
       rdSchemeID: '',
       accountNo: 'AUTO',
@@ -513,7 +513,7 @@ export default function RdOpeningBalanceMigration() {
     if (!keepMessage) {
       setMessage('');
     }
-    fetchNextAccountNo(formData.branchID || 1);
+    fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId));
   };
 
   const handleEdit = (acc: any) => {
@@ -528,7 +528,7 @@ export default function RdOpeningBalanceMigration() {
 
     setEditingAccountId(acc.rdAccountID || acc.rdAccountId);
     setFormData({
-      branchID: acc.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, acc.branchID, globalBranchId),
       customerID: String(acc.customerID || acc.customerId || acc.memberID || ''),
       rdSchemeID: String(acc.rdSchemeID || ''),
       accountNo: acc.accountNo || 'AUTO',
@@ -662,7 +662,7 @@ export default function RdOpeningBalanceMigration() {
       if (showMigratedModal) {
         fetchMigratedAccounts();
       }
-      fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
+      fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId), formData.rdSchemeID);
 
       if (formContainerRef.current) {
         formContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1004,7 +1004,7 @@ export default function RdOpeningBalanceMigration() {
     setImportingExcel(true);
     try {
       const payload = {
-        branchID: Number(formData.branchID || 1),
+        branchID: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId),
         rows: validRows.map(r => ({
           rowNumber: r.rowNumber,
           branchID: r.branchID || null,
@@ -1033,7 +1033,7 @@ export default function RdOpeningBalanceMigration() {
       setShowImportModal(false);
       setExcelImportPreview(null);
       await fetchMigratedAccounts();
-      fetchNextAccountNo(formData.branchID || 1, formData.rdSchemeID);
+      fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId), formData.rdSchemeID);
     } catch (err: any) {
       const msg = err.response?.data?.message || err.response?.data || 'एक्सेल आयात करताना त्रुटी आली.';
       setMessage(msg);

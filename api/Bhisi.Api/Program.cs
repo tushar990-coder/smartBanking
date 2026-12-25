@@ -460,6 +460,117 @@ try
                 END
             END
 
+            IF OBJECT_ID('SavingInterestPostings', 'U') IS NOT NULL AND COL_LENGTH('SavingInterestPostings', 'BranchID') IS NULL
+            BEGIN
+                ALTER TABLE [dbo].[SavingInterestPostings] ADD [BranchID] INT NULL;
+            END
+
+            IF OBJECT_ID('AuditLogs', 'U') IS NOT NULL AND COL_LENGTH('AuditLogs', 'BranchID') IS NULL
+            BEGIN
+                ALTER TABLE [dbo].[AuditLogs] ADD [BranchID] INT NULL;
+            END
+
+            -- Phase 5 Part 1: Additive BranchID columns on 6 high-volume tables
+            IF OBJECT_ID('ShareAccounts', 'U') IS NOT NULL AND COL_LENGTH('ShareAccounts', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[ShareAccounts] ADD [BranchID] INT NULL;
+            IF OBJECT_ID('ShareTransactions', 'U') IS NOT NULL AND COL_LENGTH('ShareTransactions', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[ShareTransactions] ADD [BranchID] INT NULL;
+            IF OBJECT_ID('ShareCertificates', 'U') IS NOT NULL AND COL_LENGTH('ShareCertificates', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[ShareCertificates] ADD [BranchID] INT NULL;
+            IF OBJECT_ID('PigmyCollections', 'U') IS NOT NULL AND COL_LENGTH('PigmyCollections', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[PigmyCollections] ADD [BranchID] INT NULL;
+            IF OBJECT_ID('PigmyTransactions', 'U') IS NOT NULL AND COL_LENGTH('PigmyTransactions', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[PigmyTransactions] ADD [BranchID] INT NULL;
+            IF OBJECT_ID('SavingAccountClosings', 'U') IS NOT NULL AND COL_LENGTH('SavingAccountClosings', 'BranchID') IS NULL
+                ALTER TABLE [dbo].[SavingAccountClosings] ADD [BranchID] INT NULL;
+
+            -- Idempotent backfill of NULL BranchID values via dynamic SQL (safe in same batch)
+            IF OBJECT_ID('ShareAccounts', 'U') IS NOT NULL AND COL_LENGTH('ShareAccounts', 'BranchID') IS NOT NULL
+                EXEC(N'UPDATE sa SET sa.[BranchID] = COALESCE(NULLIF(m.[BranchID], 0), NULLIF(c.[BranchID], 0))
+                       FROM [dbo].[ShareAccounts] sa
+                       LEFT JOIN [dbo].[Members] m ON m.[MemberID] = sa.[MemberId]
+                       LEFT JOIN [dbo].[Customers] c ON c.[CustomerID] = sa.[CustomerID]
+                       WHERE sa.[BranchID] IS NULL;');
+
+            IF OBJECT_ID('ShareTransactions', 'U') IS NOT NULL AND COL_LENGTH('ShareTransactions', 'BranchID') IS NOT NULL
+                EXEC(N'UPDATE st SET st.[BranchID] = COALESCE(NULLIF(sa.[BranchID], 0), NULLIF(v.[BranchID], 0), NULLIF(c.[BranchID], 0))
+                       FROM [dbo].[ShareTransactions] st
+                       LEFT JOIN [dbo].[ShareAccounts] sa ON sa.[ShareAccountId] = st.[ShareAccountId]
+                       LEFT JOIN [dbo].[Vouchers] v ON v.[VoucherID] = st.[VoucherId]
+                       LEFT JOIN [dbo].[Customers] c ON c.[CustomerID] = st.[CustomerID]
+                       WHERE st.[BranchID] IS NULL;');
+
+            IF OBJECT_ID('ShareCertificates', 'U') IS NOT NULL AND COL_LENGTH('ShareCertificates', 'BranchID') IS NOT NULL
+                EXEC(N'UPDATE sc SET sc.[BranchID] = COALESCE(NULLIF(sa.[BranchID], 0), NULLIF(c.[BranchID], 0))
+                       FROM [dbo].[ShareCertificates] sc
+                       LEFT JOIN [dbo].[ShareAccounts] sa ON sa.[ShareAccountId] = sc.[ShareAccountId]
+                       LEFT JOIN [dbo].[Customers] c ON c.[CustomerID] = sc.[CustomerID]
+                       WHERE sc.[BranchID] IS NULL;');
+
+            IF OBJECT_ID('PigmyCollections', 'U') IS NOT NULL AND COL_LENGTH('PigmyCollections', 'BranchID') IS NOT NULL
+                EXEC(N'UPDATE pc SET pc.[BranchID] = pa.[BranchID]
+                       FROM [dbo].[PigmyCollections] pc
+                       INNER JOIN [dbo].[PigmyAccounts] pa ON pa.[PigmyAccountID] = pc.[PigmyAccountId]
+                       WHERE pc.[BranchID] IS NULL AND pa.[BranchID] > 0;');
+
+            IF OBJECT_ID('PigmyTransactions', 'U') IS NOT NULL AND COL_LENGTH('PigmyTransactions', 'BranchID') IS NOT NULL
+                EXEC(N'UPDATE pt SET pt.[BranchID] = pa.[BranchID]
+                       FROM [dbo].[PigmyTransactions] pt
+                       INNER JOIN [dbo].[PigmyAccounts] pa ON pa.[PigmyAccountID] = pt.[PigmyAccountID]
+                       WHERE pt.[BranchID] IS NULL AND pa.[BranchID] > 0;');
+
+            IF OBJECT_ID('SavingAccountClosings', 'U') IS NOT NULL AND COL_LENGTH('SavingAccountClosings', 'BranchID') IS NOT NULL
+                EXEC(N'UPDATE sac SET sac.[BranchID] = COALESCE(NULLIF(sam.[BranchID], 0), NULLIF(c.[BranchID], 0))
+                       FROM [dbo].[SavingAccountClosings] sac
+                       LEFT JOIN [dbo].[SavingAccountMasters] sam ON sam.[SavingAccountID] = sac.[SavingAccountID]
+                       LEFT JOIN [dbo].[Customers] c ON c.[CustomerID] = sac.[CustomerID]
+                       WHERE sac.[BranchID] IS NULL;');
+
+            -- Phase 5 Part 1: Composite Branch+Date/Status nonclustered indexes
+            IF OBJECT_ID('Vouchers', 'U') IS NOT NULL AND COL_LENGTH('Vouchers', 'BranchID') IS NOT NULL AND COL_LENGTH('Vouchers', 'VoucherDate') IS NOT NULL AND COL_LENGTH('Vouchers', 'Status') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Vouchers_Branch_Date_Status' AND object_id = OBJECT_ID('Vouchers'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_Vouchers_Branch_Date_Status] ON [dbo].[Vouchers] ([BranchID], [VoucherDate], [Status]);');
+
+            IF OBJECT_ID('PigmyCollections', 'U') IS NOT NULL AND COL_LENGTH('PigmyCollections', 'BranchID') IS NOT NULL AND COL_LENGTH('PigmyCollections', 'CollectionDate') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyCollections_Branch_Date' AND object_id = OBJECT_ID('PigmyCollections'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyCollections_Branch_Date] ON [dbo].[PigmyCollections] ([BranchID], [CollectionDate]);');
+
+            IF OBJECT_ID('PigmyTransactions', 'U') IS NOT NULL AND COL_LENGTH('PigmyTransactions', 'BranchID') IS NOT NULL AND COL_LENGTH('PigmyTransactions', 'TransactionDate') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PigmyTransactions_Branch_Date' AND object_id = OBJECT_ID('PigmyTransactions'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_PigmyTransactions_Branch_Date] ON [dbo].[PigmyTransactions] ([BranchID], [TransactionDate]);');
+
+            IF OBJECT_ID('LoanCollections', 'U') IS NOT NULL AND COL_LENGTH('LoanCollections', 'BranchID') IS NOT NULL AND COL_LENGTH('LoanCollections', 'CollectionDate') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_LoanCollections_Branch_Date' AND object_id = OBJECT_ID('LoanCollections'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_LoanCollections_Branch_Date] ON [dbo].[LoanCollections] ([BranchID], [CollectionDate]);');
+
+            IF OBJECT_ID('SavingTransactions', 'U') IS NOT NULL AND COL_LENGTH('SavingTransactions', 'BranchID') IS NOT NULL AND COL_LENGTH('SavingTransactions', 'TransactionDate') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingTransactions_Branch_Date' AND object_id = OBJECT_ID('SavingTransactions'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingTransactions_Branch_Date] ON [dbo].[SavingTransactions] ([BranchID], [TransactionDate]);');
+
+            IF OBJECT_ID('FdAccounts', 'U') IS NOT NULL AND COL_LENGTH('FdAccounts', 'BranchID') IS NOT NULL AND COL_LENGTH('FdAccounts', 'Status') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_FdAccounts_Branch_Status' AND object_id = OBJECT_ID('FdAccounts'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_FdAccounts_Branch_Status] ON [dbo].[FdAccounts] ([BranchID], [Status]);');
+
+            IF OBJECT_ID('RdAccounts', 'U') IS NOT NULL AND COL_LENGTH('RdAccounts', 'BranchID') IS NOT NULL AND COL_LENGTH('RdAccounts', 'Status') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_RdAccounts_Branch_Status' AND object_id = OBJECT_ID('RdAccounts'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_RdAccounts_Branch_Status] ON [dbo].[RdAccounts] ([BranchID], [Status]);');
+
+            IF OBJECT_ID('ShareAccounts', 'U') IS NOT NULL AND COL_LENGTH('ShareAccounts', 'BranchID') IS NOT NULL AND COL_LENGTH('ShareAccounts', 'Status') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareAccounts_Branch_Status' AND object_id = OBJECT_ID('ShareAccounts'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareAccounts_Branch_Status] ON [dbo].[ShareAccounts] ([BranchID], [Status]);');
+
+            IF OBJECT_ID('ShareTransactions', 'U') IS NOT NULL AND COL_LENGTH('ShareTransactions', 'BranchID') IS NOT NULL AND COL_LENGTH('ShareTransactions', 'TransactionDate') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareTransactions_Branch_Date' AND object_id = OBJECT_ID('ShareTransactions'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareTransactions_Branch_Date] ON [dbo].[ShareTransactions] ([BranchID], [TransactionDate]);');
+
+            IF OBJECT_ID('ShareCertificates', 'U') IS NOT NULL AND COL_LENGTH('ShareCertificates', 'BranchID') IS NOT NULL AND COL_LENGTH('ShareCertificates', 'Status') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_ShareCertificates_Branch_Status' AND object_id = OBJECT_ID('ShareCertificates'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_ShareCertificates_Branch_Status] ON [dbo].[ShareCertificates] ([BranchID], [Status]);');
+
+            IF OBJECT_ID('SavingAccountClosings', 'U') IS NOT NULL AND COL_LENGTH('SavingAccountClosings', 'BranchID') IS NOT NULL AND COL_LENGTH('SavingAccountClosings', 'ClosureDate') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_SavingAccountClosings_Branch_Date' AND object_id = OBJECT_ID('SavingAccountClosings'))
+                EXEC(N'CREATE NONCLUSTERED INDEX [IX_SavingAccountClosings_Branch_Date] ON [dbo].[SavingAccountClosings] ([BranchID], [ClosureDate]);');
+
             IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'UserBiometricCredentials')
             BEGIN
                 CREATE TABLE [dbo].[UserBiometricCredentials] (

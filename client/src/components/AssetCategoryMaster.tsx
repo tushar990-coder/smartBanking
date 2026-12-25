@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
-import { Package, Search, X, Edit, Trash2, Plus, Eye, RefreshCw, CheckCircle2, BookOpen } from 'lucide-react';
+import { Package, Search, X, Edit, Trash2, Plus, Eye, RefreshCw, BookOpen } from 'lucide-react';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { resolveWriteBranchId } from '../utils/branchAccess';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface AssetCategory {
   categoryID: number;
@@ -31,7 +32,7 @@ const AssetCategoryMaster: React.FC = () => {
   const [ledgers, setLedgers] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -100,7 +101,6 @@ const AssetCategoryMaster: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!formData.categoryCode || !formData.categoryName) {
       setError('कृपया आवश्यक फील्ड भरा. (Please fill required fields.)');
@@ -121,10 +121,16 @@ const AssetCategoryMaster: React.FC = () => {
           ...payload,
           categoryID: editId,
         });
-        setSuccess('मालमत्ता वर्ग यशस्वीरित्या अपडेट झाला! (Asset category updated successfully!)');
+        setSaveSuccessModal({
+          title: 'मालमत्ता वर्ग अपडेट झाला!',
+          subtitle: 'मालमत्ता वर्ग यशस्वीरित्या अपडेट झाला!',
+        });
       } else {
         await axios.post(`${API_URL}/AssetCategories`, payload);
-        setSuccess('नवीन मालमत्ता वर्ग यशस्वीरित्या जोडला गेला! (New asset category added successfully!)');
+        setSaveSuccessModal({
+          title: 'नवीन मालमत्ता वर्ग जोडला!',
+          subtitle: 'नवीन मालमत्ता वर्ग यशस्वीरित्या जोडला गेला!',
+        });
       }
       resetForm();
       fetchCategories();
@@ -168,10 +174,12 @@ const AssetCategoryMaster: React.FC = () => {
   const handleDelete = async (id: number) => {
     if (!window.confirm('तुम्हाला खात्री आहे का की हा मालमत्ता वर्ग डिलीट करायचा आहे? (Are you sure you want to delete this category?)')) return;
     setError('');
-    setSuccess('');
     try {
       await axios.delete(`${API_URL}/AssetCategories/${id}`);
-      setSuccess('मालमत्ता वर्ग यशस्वीरित्या डिलीट केला! (Asset category deleted successfully!)');
+      setSaveSuccessModal({
+        title: 'मालमत्ता वर्ग डिलीट केला!',
+        subtitle: 'मालमत्ता वर्ग यशस्वीरित्या डिलीट केला!',
+      });
       fetchCategories();
     } catch (err: any) {
       setError(err.response?.data || 'डिलीट करताना त्रुटी आली. (Error deleting category.)');
@@ -256,7 +264,6 @@ const AssetCategoryMaster: React.FC = () => {
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-3">
           {error && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-1.5 rounded-sm text-xs mb-2">{error}</div>}
-          {success && <div className="bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-sm text-xs mb-2">{success}</div>}
 
           {/* Section: वर्ग व घसारा माहिती */}
           <div className="bg-gray-50/80 p-2.5 rounded border border-gray-200 mb-3">
@@ -626,6 +633,11 @@ const AssetCategoryMaster: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
 using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
+using Bhisi.Api.Services;
 
 namespace Bhisi.Api.Controllers
 {
@@ -17,10 +18,12 @@ namespace Bhisi.Api.Controllers
     public class FinancialYearsController : ControllerBase
     {
         private readonly AppDbContext _context;
+        private readonly IYearEndService _yearEndService;
 
-        public FinancialYearsController(AppDbContext context)
+        public FinancialYearsController(AppDbContext context, IYearEndService yearEndService)
         {
             _context = context;
+            _yearEndService = yearEndService;
         }
 
         public class CarryForwardRequestDto
@@ -283,6 +286,7 @@ namespace Bhisi.Api.Controllers
             }
 
             decimal netProfit = totalIncome - totalExpense;
+            var preClose = await _yearEndService.EvaluatePreCloseChecksAsync(id);
 
             return Ok(new
             {
@@ -304,7 +308,14 @@ namespace Bhisi.Api.Controllers
                 NetProfit = Math.Round(netProfit, 2),
                 DefaultProfitLossLedgerID = defaultPlLedger?.LedgerID ?? 0,
                 DefaultProfitLossLedgerName = defaultPlLedger?.LedgerName ?? "संचित नफा-तोटा खाते (स्वयं-निर्मित)",
-                CandidateProfitLossLedgers = candidatePlLedgers
+                CandidateProfitLossLedgers = candidatePlLedgers,
+                CanCloseYear = preClose.CanClose,
+                TotalActiveBranches = preClose.TotalActiveBranches,
+                ClosedEodBranchCount = preClose.ClosedEodBranchCount,
+                UnclosedBranches = preClose.UnclosedBranches,
+                IbtNetBalance = preClose.IbtNetBalance,
+                IsIbtBalanced = preClose.IsIbtBalanced,
+                BlockingReasons = preClose.BlockingReasons
             });
         }
 
@@ -612,6 +623,17 @@ namespace Bhisi.Api.Controllers
 
             if (request.CloseSourceYear)
             {
+                var preClose = await _yearEndService.EvaluatePreCloseChecksAsync(id);
+                if (!preClose.CanClose)
+                {
+                    return BadRequest(new
+                    {
+                        message = string.Join(" ", preClose.BlockingReasons),
+                        blockingReasons = preClose.BlockingReasons,
+                        preClose
+                    });
+                }
+
                 // Manual Close only when explicitly requested
                 sourceFy.IsClosed = true;
                 sourceFy.IsActive = false;

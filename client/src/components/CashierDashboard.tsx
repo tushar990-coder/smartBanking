@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth, useBusinessDate } from '../context/AuthContext';
 import api from '../utils/api';
 import { getCachedMasterData } from '../utils/apiCache';
+import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import { 
   Wallet, 
   ArrowUpRight, 
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -42,12 +44,21 @@ interface CashierDashboardProps {
 }
 
 export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' }: CashierDashboardProps) {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const businessDateStr = useBusinessDate();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'allocation' | 'denomination' | 'register'>(initialTab);
   const [loading, setLoading] = useState(true);
   const [branches, setBranches] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Branches') || []);
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(user?.branchID || 1);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => resolveWriteBranchId(user, globalBranchId));
+
+  useEffect(() => {
+    if (isHeadOfficeUser(user) && globalBranchId && globalBranchId !== 'all') {
+      const parsed = Number(globalBranchId);
+      if (parsed > 0 && parsed !== selectedBranchId) {
+        setSelectedBranchId(parsed);
+      }
+    }
+  }, [globalBranchId, user]);
   const [selectedDate, setSelectedDate] = useState<string>(businessDateStr);
   const [ledgers, setLedgers] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Ledgers') || []);
   
@@ -68,7 +79,7 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
   const [cashiers, setCashiers] = useState<any[]>([]);
   const [recentAllocations, setRecentAllocations] = useState<any[]>([]);
   const [showAddCashierModal, setShowAddCashierModal] = useState(false);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // New Cashier Form
@@ -164,9 +175,11 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
   const handleSeedDefaults = async () => {
     try {
       await api.post(`/CashManagement/SeedDefaults?branchId=${selectedBranchId}`);
-      setSuccessMsg('डीफॉल्ट कॅश काउंटर्स यशस्वीरित्या तयार झाले!');
+      setSaveSuccessModal({
+        title: 'कॅश काउंटर्स तयार झाले!',
+        subtitle: 'डीफॉल्ट कॅश काउंटर्स यशस्वीरित्या तयार झाले!',
+      });
       await loadData();
-      setTimeout(() => setSuccessMsg(null), 4000);
     } catch (err) {
       console.error('Error seeding defaults:', err);
     }
@@ -189,9 +202,11 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
         isHeadCashier: false,
         remarks: ''
       });
-      setSuccessMsg('नवीन कॅश काउंटर यशस्वीरित्या नोंदवला गेला!');
+      setSaveSuccessModal({
+        title: 'नवीन कॅश काउंटर नोंदवला!',
+        subtitle: 'नवीन कॅश काउंटर यशस्वीरित्या नोंदवला गेला!',
+      });
       await loadData();
-      setTimeout(() => setSuccessMsg(null), 4000);
     } catch (err) {
       console.error('Error creating cashier:', err);
     }
@@ -200,7 +215,6 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
   // Allocation Submission
   const handleAllocationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSuccessMsg(null);
     setErrorMsg(null);
 
     const amt = parseFloat(allocationFormData.amount);
@@ -228,10 +242,14 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
         createdBy: user?.username || 'System'
       });
 
-      setSuccessMsg(`₹ ${amt.toLocaleString('en-IN')} ची रोख रक्कम यशस्वीरित्या हस्तांतरित झाली!`);
+      setSaveSuccessModal({
+        title: 'रोख रक्कम हस्तांतरित झाली!',
+        subtitle: `₹ ${amt.toLocaleString('en-IN')} ची रोख रक्कम यशस्वीरित्या हस्तांतरित झाली!`,
+        amountLabel: 'हस्तांतरित रक्कम',
+        amountValue: `₹${amt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       setAllocationFormData(prev => ({ ...prev, amount: '', remarks: '' }));
       await loadData();
-      setTimeout(() => setSuccessMsg(null), 5000);
     } catch (err: any) {
       console.error('Error allocating cash:', err);
       setErrorMsg(err.response?.data?.message || 'रोख हस्तांतरण अयशस्वी झाले. कृपया पुन्हा प्रयत्न करा.');
@@ -280,7 +298,6 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
 
   const handleDenomSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSuccessMsg(null);
     setErrorMsg(null);
 
     if (denomCashierId <= 0) {
@@ -301,9 +318,14 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
         verifiedBy: user?.username || 'System'
       });
 
-      setSuccessMsg('नोटांची मोजणी (Denominations) यशस्वीरित्या जतन झाली!');
+      const savedTotal = totalPhysicalAmount;
+      setSaveSuccessModal({
+        title: 'नोटांची मोजणी जतन झाली!',
+        subtitle: 'नोटांची मोजणी (Denominations) यशस्वीरित्या जतन झाली!',
+        amountLabel: savedTotal > 0 ? 'एकूण मोजणी' : undefined,
+        amountValue: savedTotal > 0 ? `₹${savedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
       await loadData();
-      setTimeout(() => setSuccessMsg(null), 5000);
     } catch (err: any) {
       console.error('Error saving denominations:', err);
       setErrorMsg(err.response?.data?.message || 'नोटांची मोजणी जतन करताना त्रुटी आली.');
@@ -424,16 +446,6 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
         </div>
 
         {/* Global Notifications */}
-        {successMsg && (
-          <div className="mx-4 mt-3 p-2.5 rounded-sm border bg-emerald-50 text-emerald-800 border-emerald-300 text-xs font-bold flex items-center justify-between shadow-2xs">
-            <div className="flex items-center gap-1.5">
-              <CheckCircle2 size={15} className="text-emerald-600" />
-              <span>{successMsg}</span>
-            </div>
-            <button onClick={() => setSuccessMsg(null)} className="text-emerald-700 hover:text-emerald-900 font-bold">✕</button>
-          </div>
-        )}
-
         {errorMsg && (
           <div className="mx-4 mt-3 p-2.5 rounded-sm border bg-rose-50 text-rose-800 border-rose-300 text-xs font-bold flex items-center justify-between shadow-2xs">
             <div className="flex items-center gap-1.5">
@@ -1331,6 +1343,11 @@ export default function CashierDashboard({ onNavigate, initialTab = 'dashboard' 
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

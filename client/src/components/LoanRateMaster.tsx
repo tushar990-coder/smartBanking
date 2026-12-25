@@ -31,6 +31,7 @@ import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, getLockedBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import { invalidateApiCache } from '../utils/apiCache';
 import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import {
   CbsPaperPreset,
   UnauthorizedPdfError,
@@ -202,6 +203,7 @@ export default function LoanRateMaster({ isReportOnly = false, onClose }: LoanRa
   });
 
   const [isEditing, setIsEditing] = useState(false);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [showList, setShowList] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const formContainerRef = useRef<HTMLDivElement>(null);
@@ -627,7 +629,10 @@ export default function LoanRateMaster({ isReportOnly = false, onClose }: LoanRa
 
       if (response.ok) {
         invalidateApiCache('/api/loanrates');
-        alert(isEditing ? 'कर्ज दर यशस्वीरीत्या अद्ययावत केला.' : 'नवीन कर्ज दर यशस्वीरीत्या सेव्ह केला.');
+        setSaveSuccessModal({
+          title: isEditing ? 'कर्ज दर अद्ययावत झाला!' : 'नवीन कर्ज दर सेव्ह झाला!',
+          subtitle: isEditing ? 'कर्ज दर यशस्वीरीत्या अद्ययावत केला.' : 'नवीन कर्ज दर यशस्वीरीत्या सेव्ह केला.',
+        });
         fetchLoanRates();
         handleNew();
       } else if (response.status === 403) {
@@ -763,7 +768,10 @@ export default function LoanRateMaster({ isReportOnly = false, onClose }: LoanRa
       });
       const runData = await runRes.json().catch(() => null);
       if (runRes.ok) {
-        alert(runData?.message || 'सक्रिय कर्ज खात्यांचे वेळापत्रक यशस्वीरित्या अद्ययावत केले आहे!');
+        setSaveSuccessModal({
+          title: 'वेळापत्रक अद्ययावत झाले!',
+          subtitle: runData?.message || 'सक्रिय कर्ज खात्यांचे वेळापत्रक यशस्वीरित्या अद्ययावत केले आहे!',
+        });
       } else {
         alert(runData?.message || 'वेळापत्रक अपडेट करताना त्रुटी आली.');
       }
@@ -782,6 +790,10 @@ export default function LoanRateMaster({ isReportOnly = false, onClose }: LoanRa
           method: 'DELETE'
         });
         if(response.ok) {
+          setSaveSuccessModal({
+            title: 'कर्ज योजना डिलीट झाली!',
+            subtitle: 'कर्ज योजना यशस्वीरित्या डिलीट केली.',
+          });
           fetchLoanRates();
           handleNew();
         } else if (response.status === 403) {
@@ -2295,6 +2307,11 @@ export default function LoanRateMaster({ isReportOnly = false, onClose }: LoanRa
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

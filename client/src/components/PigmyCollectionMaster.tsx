@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import api from '../utils/api';
 import { toast } from 'react-hot-toast';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { useAuth } from '../context/AuthContext';
 import * as XLSX from 'xlsx';
 import { 
@@ -129,6 +130,7 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
   );
   const [history, setHistory] = useState<CollectionHistory[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [fetchingAccounts, setFetchingAccounts] = useState(false);
 
   // Multi-Pigmy Account Selection Modal State (CIF-First)
@@ -947,7 +949,18 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
 
       const res = await api.post('/api/PigmyCollections/BulkManual', payload);
       const successText = res.data?.message || 'कलेक्शन यशस्वीरीत्या जमा झाले!';
-      toast.success(successText, { duration: 6000 });
+      const totalBulkAmt = items.reduce((s, it) => s + (Number(it.collectionAmount) || 0), 0);
+      setSaveSuccessModal({
+        title: 'दैनिक पिग्मी कलेक्शन यशस्वी!',
+        subtitle: successText,
+        details: [
+          { label: 'एकूण खाती', value: String(items.length), mono: true },
+          ...(res.data?.voucherNo ? [{ label: 'व्हाउचर क्र.', value: String(res.data.voucherNo), mono: true }] : []),
+          { label: 'माध्यम', value: bulkPaymentMode === 'Bank' ? 'बँक' : 'रोख' },
+        ],
+        amountLabel: 'एकूण जमा रक्कम',
+        amountValue: `₹${totalBulkAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       setLastVoucherSuccessBanner({
         message: successText,
         voucherNo: res.data?.voucherNo
@@ -1795,10 +1808,20 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
 
       const res = await api.post('/api/PigmyCollections/BulkMonthlyChart', payload);
       const successMsg = res.data?.message || 'मासिक कलेक्शन यशस्वीरीत्या जमा झाले!';
-      toast.success(successMsg, { duration: 6000 });
 
       // Save remittance bridge info for 1-click Agent Day Book transfer
       const totalAmt = flatEntries.reduce((s, e) => s + (Number(e.collectionAmount) || 0), 0);
+      setSaveSuccessModal({
+        title: 'मासिक पिग्मी कलेक्शन यशस्वी!',
+        subtitle: successMsg,
+        details: [
+          { label: 'महिना', value: String(selectedMonth || ''), mono: true },
+          { label: 'एकूण नोंदी', value: String(flatEntries.length), mono: true },
+          { label: 'माध्यम', value: monthlyPaymentMode === 'Bank' ? 'बँक' : 'रोख' },
+        ],
+        amountLabel: 'एकूण जमा रक्कम',
+        amountValue: `₹${totalAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       const sortedDates = flatEntries.map(e => e.collectionDate).sort();
       const [y, m] = (selectedMonth || '').split('-');
       const lastDay = (y && m) ? new Date(Number(y), Number(m), 0).getDate() : 30;
@@ -1858,7 +1881,18 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
       const res = await api.post('/api/PigmyCollections/Manual', payload);
       const vNo = res.data?.voucherNo;
       const msg = res.data?.message || `कलेक्शन सेव्ह झाले! पावती क्र.: ${res.data?.receiptNo}${vNo ? ` | व्हाउचर क्र.: ${vNo}` : ''}`;
-      toast.success(msg, { duration: 6000 });
+      const savedAmt = parseFloat(manualForm.collectionAmount) || 0;
+      setSaveSuccessModal({
+        title: 'पिग्मी कलेक्शन सेव्ह झाले!',
+        details: [
+          ...(selectedAcc.accountNo ? [{ label: 'खाते क्र.', value: String(selectedAcc.accountNo), mono: true }] : []),
+          ...(res.data?.receiptNo ? [{ label: 'पावती क्र.', value: String(res.data.receiptNo), mono: true }] : []),
+          ...(vNo ? [{ label: 'व्हाउचर क्र.', value: String(vNo), mono: true }] : []),
+          { label: 'माध्यम', value: manualPaymentMode === 'Bank' ? 'बँक' : 'रोख' },
+        ],
+        amountLabel: 'जमा रक्कम',
+        amountValue: `₹${savedAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       setLastVoucherSuccessBanner({
         message: msg,
         voucherNo: vNo
@@ -4414,6 +4448,11 @@ export default function PigmyCollectionMaster({ voucherId: propVoucherId, isPass
         </div>
       )}
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

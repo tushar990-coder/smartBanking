@@ -19,6 +19,7 @@ namespace Bhisi.Api.Controllers
     [Route("api/[controller]")]
     [ApiController]
     [Authorize]
+    [EnforceBranchScope]
     public class CustomerBulkController : ControllerBase
     {
         private readonly AppDbContext _context;

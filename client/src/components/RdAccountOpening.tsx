@@ -1,10 +1,11 @@
 import CashLedgerReflectBadge from './common/CashLedgerReflectBadge';
 import BankLedgerSelect from './common/BankLedgerSelect';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
-import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import {
   FileText,
   UserCheck,
@@ -155,6 +156,7 @@ export default function RdAccountOpening({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   // Next account number preview
   const [nextAccountNo, setNextAccountNo] = useState('');
@@ -169,7 +171,7 @@ export default function RdAccountOpening({
   const [listSuccess, setListSuccess] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: number; accountNo: string } | null>(null);
 
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const activeBusinessDate = user?.businessDate ? user.businessDate.split('T')[0] : new Date().toISOString().split('T')[0];
 
   // Schedule view state
@@ -297,11 +299,11 @@ export default function RdAccountOpening({
 
       if (rdAccount) {
         setNextAccountNo(rdAccount.accountNo);
-        const bId = rdAccount.branchID || 1;
+        const bId = resolveBranchIdOrFallback(user, rdAccount.branchID, globalBranchId);
         fetchSchemesForBranch(bId);
         setFormData(prev => ({
           ...prev,
-          branchID: rdAccount.branchID || 1,
+          branchID: resolveBranchIdOrFallback(user, rdAccount.branchID, globalBranchId),
           memberID: rdAccount.customerID?.toString() || '',
           rdSchemeID: rdAccount.rdSchemeID?.toString() || '',
           installmentAmount: rdAccount.installmentAmount,
@@ -591,7 +593,7 @@ export default function RdAccountOpening({
 
   const handleSchemeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const schemeId = parseInt(e.target.value, 10);
-    fetchNextAccountNo(formData.branchID || 1, schemeId || undefined);
+    fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId), schemeId || undefined);
     const selected = (Array.isArray(schemes) ? schemes : []).find((s) => s.rdSchemeID === schemeId);
     if (selected) {
       setFormData((prev) => {
@@ -649,7 +651,7 @@ export default function RdAccountOpening({
 
   const resetForm = (keepMessages: boolean = false) => {
     setFormData({
-      branchID: formData.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId),
       memberID: '',
       rdSchemeID: '',
       accountType: 'Single',
@@ -681,7 +683,7 @@ export default function RdAccountOpening({
       setSuccess('');
     }
     setSavingAccounts([]);
-    fetchNextAccountNo(formData.branchID || 1);
+    fetchNextAccountNo(resolveBranchIdOrFallback(user, formData.branchID, globalBranchId));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -751,9 +753,19 @@ export default function RdAccountOpening({
       };
       const res = await axios.post('/api/RdAccounts', payload);
       const createdAccNo = res.data.accountNo || '';
+      const savedInstAmt = parseFloat(formData.installmentAmount as any) || 0;
+      const savedLegacyNo = formData.legacyAccountNumber ? formData.legacyAccountNumber.trim() : '';
       resetForm(true);
-      setSuccess(`✅ नवीन आरडी खाते यशस्वीरीत्या सुरू झाले! खाते क्रमांक: ${createdAccNo}`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      setSaveSuccessModal({
+        title: 'नवीन आरडी खाते यशस्वीरित्या उघडले!',
+        details: [
+          ...(createdAccNo ? [{ label: 'खाते क्र.', value: String(createdAccNo), mono: true }] : []),
+          ...(savedLegacyNo ? [{ label: 'जुना खाते क्र.', value: savedLegacyNo, mono: true }] : []),
+          { label: 'कालावधी', value: `${parseInt(formData.durationMonths as any, 10) || 12} महिने`, mono: true },
+        ],
+        amountLabel: savedInstAmt > 0 ? 'मासिक हप्ता' : undefined,
+        amountValue: savedInstAmt > 0 ? `₹${savedInstAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
     } catch (err: any) {
       const errText = typeof err.response?.data === 'string'
         ? err.response.data
@@ -921,14 +933,6 @@ export default function RdAccountOpening({
               <XCircle className="w-4 h-4 text-red-600 shrink-0" />
               <span className="flex-1 font-medium">{error}</span>
               <button onClick={() => setError('')} className="font-bold text-slate-400 hover:text-slate-600">×</button>
-            </div>
-          )}
-
-          {success && (
-            <div className="p-3 bg-emerald-50 border-2 border-emerald-500 text-emerald-950 rounded-lg flex items-center gap-2.5 text-xs ring-2 ring-emerald-200 shadow-sm animate-in fade-in">
-              <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
-              <span className="flex-1 font-bold text-sm">{success}</span>
-              <button onClick={() => setSuccess('')} className="font-bold text-emerald-700 hover:text-emerald-900 text-base cursor-pointer px-1">×</button>
             </div>
           )}
 
@@ -1806,6 +1810,11 @@ export default function RdAccountOpening({
         )}
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

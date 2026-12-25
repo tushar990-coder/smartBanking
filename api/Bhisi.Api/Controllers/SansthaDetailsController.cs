@@ -15,6 +15,7 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
     public class SansthaDetailsController : ControllerBase
     {
         private const string AllSansthaCacheKey = "master:sanstha:all";
@@ -137,7 +138,7 @@ namespace Bhisi.Api.Controllers
 
         // PUT: api/SansthaDetails/5
         [HttpPut("{id}")]
-        [AllowAnonymous]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> PutSansthaDetail(int id, SansthaDetail sansthaDetail)
         {
             try
@@ -181,7 +182,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/SansthaDetails
         [HttpPost]
-        [AllowAnonymous]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<ActionResult<SansthaDetail>> PostSansthaDetail(SansthaDetail sansthaDetail)
         {
             try
@@ -222,6 +223,7 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpDelete("{id}")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> DeleteSansthaDetail(int id)
         {
             var sansthaDetail = await _context.SansthaDetails.FindAsync(id);
@@ -270,6 +272,7 @@ namespace Bhisi.Api.Controllers
         }
 
         [HttpPost("ToggleMigrationLock")]
+        [Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> ToggleMigrationLock()
         {
             var sansthaDetail = await _context.SansthaDetails.FirstOrDefaultAsync();
@@ -279,6 +282,17 @@ namespace Bhisi.Api.Controllers
             }
 
             sansthaDetail.IsMigrationLocked = !sansthaDetail.IsMigrationLocked;
+            _context.AuditLogs.Add(new AuditLog
+            {
+                UserID = User.GetUserId() > 0 ? User.GetUserId() : null,
+                Username = User.GetUsername() ?? "Admin",
+                Action = "MIGRATION_LOCK_TOGGLE",
+                EntityName = "SansthaDetail",
+                EntityID = sansthaDetail.SansthaID.ToString(),
+                Details = $"Migration lock changed to {(sansthaDetail.IsMigrationLocked ? "LOCKED" : "OPEN")}.",
+                Timestamp = DateTime.Now,
+                Status = "Success"
+            });
             await _context.SaveChangesAsync();
             InvalidateSansthaCache();
 

@@ -200,6 +200,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/Ledgers
         [HttpPost]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<ActionResult<Ledger>> PostLedger(Ledger ledger)
         {
             ledger.AccountGroup = null; // Prevent creating new group
@@ -327,6 +328,7 @@ namespace Bhisi.Api.Controllers
 
         // PUT: api/Ledgers/5
         [HttpPut("{id}")]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> PutLedger(int id, Ledger ledger)
         {
             if (id != ledger.LedgerID)
@@ -390,6 +392,7 @@ namespace Bhisi.Api.Controllers
 
         // DELETE: api/Ledgers/5
         [HttpDelete("{id}")]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> DeleteLedger(int id)
         {
             var ledger = await _context.Ledgers.FindAsync(id);

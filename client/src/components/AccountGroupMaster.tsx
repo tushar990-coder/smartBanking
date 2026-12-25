@@ -22,6 +22,7 @@ import {
   Building2,
   BookOpen
 } from 'lucide-react';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface AccountGroup {
   groupID: number;
@@ -42,7 +43,7 @@ export default function AccountGroupMaster() {
   const [nextGroupCode, setNextGroupCode] = useState<string>('1');
   const [searchTerm, setSearchTerm] = useState('');
   const [natureFilter, setNatureFilter] = useState<string>('ALL');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [isSavingSequence, setIsSavingSequence] = useState(false);
@@ -269,7 +270,6 @@ export default function AccountGroupMaster() {
 
   const resetForm = async () => {
     setEditId(null);
-    setSuccess('');
     setError('');
     const c = await fetchNextCode('', groups);
     setFormData({
@@ -280,7 +280,6 @@ export default function AccountGroupMaster() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSuccess('');
     setError('');
     setLoading(true);
     try {
@@ -310,12 +309,15 @@ export default function AccountGroupMaster() {
       }
       
       if (response.status === 200 || response.status === 201 || response.status === 204) {
-        setSuccess(editId ? "खाते गट माहिती यशस्वीरित्या अद्ययावत झाली!" : "नवीन खाते गट यशस्वीरित्या जतन झाला!");
+        const wasEdit = Boolean(editId);
+        setSaveSuccessModal({
+          title: wasEdit ? 'खाते गट अद्ययावत झाला!' : 'नवीन खाते गट जतन झाला!',
+          subtitle: wasEdit ? 'खाते गट माहिती यशस्वीरित्या अद्ययावत झाली!' : 'नवीन खाते गट यशस्वीरित्या जतन झाला!',
+        });
         const enriched = await fetchGroups();
         const nextCode = await fetchNextCode('', enriched);
         setFormData({ ...initialFormState, groupCode: nextCode });
         setEditId(null);
-        setTimeout(() => setSuccess(''), 5000);
       } else {
         setError("खाते गट जतन करताना त्रुटी आली.");
       }
@@ -330,7 +332,6 @@ export default function AccountGroupMaster() {
 
   const handleDelete = async (id: number) => {
     if (!window.confirm("तुम्हाला खात्री आहे का की हा खाते गट डिलीट करायचा आहे?")) return;
-    setSuccess('');
     setError('');
     try {
       const response = await axios.delete(`${API_URL}/${id}`);
@@ -339,8 +340,10 @@ export default function AccountGroupMaster() {
         const nextCode = await fetchNextCode('', enriched);
         setFormData({ ...initialFormState, groupCode: nextCode });
         setEditId(null);
-        setSuccess("खाते गट यशस्वीरित्या डिलीट झाला!");
-        setTimeout(() => setSuccess(''), 5000);
+        setSaveSuccessModal({
+          title: 'खाते गट डिलीट झाला!',
+          subtitle: 'खाते गट यशस्वीरित्या डिलीट झाला!',
+        });
       }
     } catch (error: any) {
       console.error("Error deleting group", error);
@@ -355,7 +358,6 @@ export default function AccountGroupMaster() {
 
   const handleEdit = (group: AccountGroup) => {
     setEditId(group.groupID);
-    setSuccess('');
     setError('');
     setShowListModal(false);
     setFormData({
@@ -424,7 +426,6 @@ export default function AccountGroupMaster() {
 
   const handleSaveSequence = async () => {
     setIsSavingSequence(true);
-    setSuccess('');
     setError('');
     try {
       const payload = groups.map((g, index) => ({
@@ -434,9 +435,11 @@ export default function AccountGroupMaster() {
 
       const res = await axios.post(`${API_URL}/UpdateSequence`, payload);
       if (res.status === 200) {
-        setSuccess("ताळेबंद व नफा-तोटा खात्यातील ग्रुप क्रम यशस्वीरित्या सेव्ह झाला!");
+        setSaveSuccessModal({
+          title: 'ग्रुप क्रम सेव्ह झाला!',
+          subtitle: 'ताळेबंद व नफा-तोटा खात्यातील ग्रुप क्रम यशस्वीरित्या सेव्ह झाला!',
+        });
         await fetchGroups();
-        setTimeout(() => setSuccess(''), 5000);
       }
     } catch (err: any) {
       console.error("Error saving sequence", err);
@@ -580,14 +583,6 @@ export default function AccountGroupMaster() {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
         </div>
       )}
 
@@ -1175,6 +1170,11 @@ export default function AccountGroupMaster() {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

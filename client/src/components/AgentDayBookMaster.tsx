@@ -3,6 +3,8 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import api from '../utils/api';
+import { resolveWriteBranchId } from '../utils/branchAccess';
 
 interface Agent {
   pigmyAgentID: number;
@@ -104,7 +106,7 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
   const [rejectModalOpen, setRejectModalOpen] = useState<boolean>(false);
   const [rejectReason, setRejectReason] = useState<string>('');
 
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [schemes, setSchemes] = useState<any[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<number | ''>('');
@@ -149,22 +151,18 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
     setLoadingDayCollections(true);
     try {
       const dateStr = day.date.split('T')[0];
-      const res = await fetch(`/api/AgentDayBook/DayCollections?agentId=${selectedAgentId}&date=${dateStr}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          setDayCollections(data);
-        } else if (data && Array.isArray(data.collections)) {
-          setDayCollections(data.collections);
-        } else {
-          setDayCollections([]);
-        }
+      const res = await api.get(`/api/AgentDayBook/DayCollections?agentId=${selectedAgentId}&date=${dateStr}`);
+      const data = res.data;
+      if (Array.isArray(data)) {
+        setDayCollections(data);
+      } else if (data && Array.isArray(data.collections)) {
+        setDayCollections(data.collections);
       } else {
-        alert('पावत्या आणताना त्रुटी आली.');
+        setDayCollections([]);
       }
     } catch (err) {
       console.error('Error fetching day collections:', err);
-      alert('सर्व्हरशी संपर्क होऊ शकला नाही.');
+      alert('पावत्या आणताना त्रुटी आली.');
     } finally {
       setLoadingDayCollections(false);
     }
@@ -173,43 +171,39 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
   const loadPassingVoucher = async (vId: number) => {
     setPassingLoading(true);
     try {
-      const res = await fetch(`/api/AgentDayBook/by-voucher/${vId}`);
-      if (res.ok) {
-        const data = await res.json();
-        setPassingVoucherData(data.voucher);
+      const res = await api.get(`/api/AgentDayBook/by-voucher/${vId}`);
+      const data = res.data;
+      setPassingVoucherData(data.voucher);
 
-        if (data.agent) {
-          setSelectedAgentId(data.agent.pigmyAgentID);
+      if (data.agent) {
+        setSelectedAgentId(data.agent.pigmyAgentID);
+      }
+      if (data.deposit) {
+        setDepositAmount(data.deposit.amount);
+        setPaymentMode(data.deposit.paymentMode || 'CASH');
+        if (data.deposit.bankLedgerId) {
+          setBankLedgerId(Number(data.deposit.bankLedgerId));
         }
-        if (data.deposit) {
-          setDepositAmount(data.deposit.amount);
-          setPaymentMode(data.deposit.paymentMode || 'CASH');
-          if (data.deposit.bankLedgerId) {
-            setBankLedgerId(Number(data.deposit.bankLedgerId));
-          }
-          if (data.deposit.depositDate) {
-            setDepositDate(data.deposit.depositDate.split('T')[0]);
-          }
-          setNarration(data.deposit.narration || '');
+        if (data.deposit.depositDate) {
+          setDepositDate(data.deposit.depositDate.split('T')[0]);
         }
-        if (data.denominations) {
-          setDenominations({
-            500: data.denominations.count500 || 0,
-            200: data.denominations.count200 || 0,
-            100: data.denominations.count100 || 0,
-            50: data.denominations.count50 || 0,
-            20: data.denominations.count20 || 0,
-            10: data.denominations.count10 || 0,
-            5: data.denominations.count5 || 0,
-            coins: data.denominations.countCoins || 0
-          });
-        }
-      } else {
-        alert('व्हाउचर माहिती लोड करताना त्रुटी आली.');
+        setNarration(data.deposit.narration || '');
+      }
+      if (data.denominations) {
+        setDenominations({
+          500: data.denominations.count500 || 0,
+          200: data.denominations.count200 || 0,
+          100: data.denominations.count100 || 0,
+          50: data.denominations.count50 || 0,
+          20: data.denominations.count20 || 0,
+          10: data.denominations.count10 || 0,
+          5: data.denominations.count5 || 0,
+          coins: data.denominations.countCoins || 0
+        });
       }
     } catch (err: any) {
       console.error('Error loading Agent Daybook voucher:', err);
-      alert('व्हाउचर लोड करताना त्रुटी: ' + err.message);
+      alert('व्हाउचर लोड करताना त्रुटी: ' + (err?.response?.data?.message || err.message));
     } finally {
       setPassingLoading(false);
     }
@@ -220,24 +214,16 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
     if (!window.confirm('आपण खात्रीपूर्वक हे एजंट भरणा व्हाउचर मंजूर व पास करू इच्छिता?')) return;
     setPassingActionLoading(true);
     try {
-      const res = await fetch('/api/VoucherPosting/Post', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voucherIds: [voucherId], approvedBy: 1 })
-      });
-      if (res.ok) {
-        alert('व्हाउचर यशस्वीरीत्या मंजूर व पास करण्यात आले!');
-        if (onNavigate) {
-          onNavigate('voucher-posting');
-        } else {
-          window.location.href = '/?tab=voucher-posting';
-        }
+      await api.post('/api/VoucherPosting/Post', { voucherIds: [voucherId], approvedBy: user?.userID || 1 });
+      alert('व्हाउचर यशस्वीरीत्या मंजूर व पास करण्यात आले!');
+      if (onNavigate) {
+        onNavigate('voucher-posting');
       } else {
-        const errText = await res.text();
-        alert('व्हाउचर पास करताना त्रुटी: ' + errText);
+        window.location.href = '/?tab=voucher-posting';
       }
     } catch (err: any) {
-      alert('व्हाउचर पास करताना नेटवर्क त्रुटी: ' + err.message);
+      const data = err?.response?.data;
+      alert('व्हाउचर पास करताना त्रुटी: ' + (typeof data === 'string' ? data : (data?.message || err.message)));
     } finally {
       setPassingActionLoading(false);
     }
@@ -251,23 +237,17 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
     }
     setPassingActionLoading(true);
     try {
-      const res = await fetch(`/api/VoucherPosting/${voucherId}?reason=${encodeURIComponent(rejectReason)}`, {
-        method: 'DELETE'
-      });
-      if (res.ok) {
-        alert('व्हाउचर यशस्वीरित्या नामंजूर / रद्द करण्यात आले!');
-        setRejectModalOpen(false);
-        if (onNavigate) {
-          onNavigate('voucher-posting');
-        } else {
-          window.location.href = '/?tab=voucher-posting';
-        }
+      await api.delete(`/api/VoucherPosting/${voucherId}?reason=${encodeURIComponent(rejectReason)}`);
+      alert('व्हाउचर यशस्वीरित्या नामंजूर / रद्द करण्यात आले!');
+      setRejectModalOpen(false);
+      if (onNavigate) {
+        onNavigate('voucher-posting');
       } else {
-        const errText = await res.text();
-        alert('व्हाउचर रद्द करताना त्रुटी: ' + errText);
+        window.location.href = '/?tab=voucher-posting';
       }
     } catch (err: any) {
-      alert('व्हाउचर रद्द करताना नेटवर्क त्रुटी: ' + err.message);
+      const data = err?.response?.data;
+      alert('व्हाउचर रद्द करताना त्रुटी: ' + (typeof data === 'string' ? data : (data?.message || err.message)));
     } finally {
       setPassingActionLoading(false);
     }
@@ -330,15 +310,14 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
   };
 
   useEffect(() => {
-    const activeB = Number(localStorage.getItem('globalBranchId')) || 0;
-    fetch(activeB > 0 ? `/api/PigmySchemes?branchId=${activeB}` : '/api/PigmySchemes')
-      .then((res) => res.ok ? res.json() : [])
-      .then((data) => setSchemes(Array.isArray(data) ? data : []))
+    const activeB = Number(sessionStorage.getItem('globalBranchId') || localStorage.getItem('globalBranchId')) || 0;
+    api.get(activeB > 0 ? `/api/PigmySchemes?branchId=${activeB}` : '/api/PigmySchemes')
+      .then((res) => setSchemes(Array.isArray(res.data) ? res.data : []))
       .catch(() => setSchemes([]));
 
-    fetch('/api/PigmyAgents')
-      .then((res) => res.json())
-      .then((data) => {
+    api.get('/api/PigmyAgents')
+      .then((res) => {
+        const data = Array.isArray(res.data) ? res.data : [];
         setAgents(data);
         // Check for remittance transfer bridge from Excel Import
         try {
@@ -394,28 +373,24 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
   const fetchSummary = async () => {
     if (!selectedAgentId || !collectionDateFrom || !collectionDateTo || !depositDate) return;
     try {
-      const res = await fetch(
+      const res = await api.get(
         `/api/AgentDayBook/Summary/${selectedAgentId}?fromDate=${collectionDateFrom}&toDate=${collectionDateTo}&depositDate=${depositDate}`
       );
-      if (res.ok) {
-        const data = await res.json();
-        setSummary(data);
-        setMessage('');
+      const data = res.data;
+      setSummary(data);
+      setMessage('');
 
-        // ⚡ AUTO-FILL: If depositAmount is empty, zero, or was previously auto-filled, set it to the unremitted collection amount from Excel
-        if (data.rangeCollectionAmount !== undefined && data.rangeCollectionAmount > 0) {
-          setDepositAmount(prev => (prev === '' || prev === 0 || autoFilledFromExcel ? data.rangeCollectionAmount : prev));
-          setAutoFilledFromExcel(true);
-        } else if (data.totalPendingCash !== undefined && data.totalPendingCash > 0) {
-          setDepositAmount(prev => (prev === '' || prev === 0 || autoFilledFromExcel ? data.totalPendingCash : prev));
-          setAutoFilledFromExcel(true);
-        }
-      } else {
-        setMessage('डे बुक माहिती लोड करताना त्रुटी आली.');
+      // ⚡ AUTO-FILL: If depositAmount is empty, zero, or was previously auto-filled, set it to the unremitted collection amount from Excel
+      if (data.rangeCollectionAmount !== undefined && data.rangeCollectionAmount > 0) {
+        setDepositAmount(prev => (prev === '' || prev === 0 || autoFilledFromExcel ? data.rangeCollectionAmount : prev));
+        setAutoFilledFromExcel(true);
+      } else if (data.totalPendingCash !== undefined && data.totalPendingCash > 0) {
+        setDepositAmount(prev => (prev === '' || prev === 0 || autoFilledFromExcel ? data.totalPendingCash : prev));
+        setAutoFilledFromExcel(true);
       }
     } catch (err) {
       console.error(err);
-      setMessage('सर्व्हरशी संपर्क साधता आला नाही.');
+      setMessage('डे बुक माहिती लोड करताना त्रुटी आली.');
     }
   };
 
@@ -462,7 +437,7 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
         bankLedgerId: paymentMode !== 'CASH' ? bankLedgerId : null,
         fallbackPigmySchemeId: fallbackPigmySchemeId ? Number(fallbackPigmySchemeId) : null,
         narration: narration,
-        branchId: user?.branchID || 1
+        branchId: resolveWriteBranchId(user, globalBranchId)
       };
 
       if (paymentMode === 'CASH' && totalDenominationAmount > 0) {
@@ -476,24 +451,15 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
         payload.countCoins = denominations.coins || 0;
       }
 
-      const res = await fetch('/api/AgentDayBook/DepositCash', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setMessage(`यशस्वी! पावती क्र: ${data.receiptNo} | मोड: ${paymentMode} | व्हाउचर क्र: ${data.voucherNo}`);
-        clearForm(); // Clear the form completely
-        fetchSummary(); // Refresh balances and history
-      } else {
-        const errText = await res.text();
-        setMessage(`त्रुटी: ${errText}`);
-      }
-    } catch (err) {
-      console.error(err);
-      setMessage('भरणा करताना नेटवर्क त्रुटी आली.');
+      const res = await api.post('/api/AgentDayBook/DepositCash', payload);
+      const data = res.data;
+      setMessage(`यशस्वी! पावती क्र: ${data.receiptNo} | मोड: ${paymentMode} | व्हाउचर क्र: ${data.voucherNo}`);
+      clearForm(); // Clear the form completely
+      fetchSummary(); // Refresh balances and history
+    } catch (err: any) {
+      const data = err?.response?.data;
+      const errText = typeof data === 'string' ? data : (data?.message || 'भरणा करताना नेटवर्क त्रुटी आली.');
+      setMessage(`त्रुटी: ${errText}`);
     }
   };
 
@@ -504,21 +470,14 @@ const AgentDayBookMaster: React.FC<AgentDayBookMasterProps> = ({ voucherId: prop
 
     setDeletingDepositId(depositId);
     try {
-      const res = await fetch(`/api/AgentDayBook/Deposit/${depositId}`, {
-        method: 'DELETE'
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        alert(data.message || 'भरणा पावती यशस्वीरीत्या डिलीट करण्यात आली.');
-        await fetchSummary();
-      } else {
-        const errText = await res.text();
-        alert('भरणा पावती डिलीट करताना त्रुटी आली: ' + errText);
-      }
+      const res = await api.delete(`/api/AgentDayBook/Deposit/${depositId}`);
+      alert(res.data?.message || 'भरणा पावती यशस्वीरीत्या डिलीट करण्यात आली.');
+      await fetchSummary();
     } catch (err: any) {
       console.error('Error deleting deposit:', err);
-      alert('सर्व्हरशी संपर्क साधताना त्रुटी: ' + err.message);
+      const data = err?.response?.data;
+      const errText = typeof data === 'string' ? data : (data?.message || err.message);
+      alert('भरणा पावती डिलीट करताना त्रुटी आली: ' + errText);
     } finally {
       setDeletingDepositId(null);
     }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
@@ -13,6 +14,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AssetPurchasesController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -39,14 +42,15 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<AssetPurchase>>> GetAssetPurchases([FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.AssetPurchases
                                 .Include(p => p.Branch)
                                 .Include(p => p.BankLedger)
                                 .Include(p => p.Voucher)
                                 .AsQueryable();
-            if (branchId.HasValue)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(p => p.BranchID == branchId.Value);
+                query = query.Where(p => p.BranchID == effBranch.Value);
             }
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
             if (sessionCutoffEnd.HasValue)
@@ -65,6 +69,7 @@ namespace Bhisi.Api.Controllers
             {
                 return BadRequest("अवैध मालमत्ता खरेदी माहिती. (Invalid purchase request.)");
             }
+            request.Purchase.BranchID = User.ResolveRequiredBranchId(request.Purchase.BranchID);
 
             if (request.Quantity <= 0)
             {
@@ -272,6 +277,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "व्हाउचर सापडले नाही." });
             }
+            if (!User.CanAccessBranch(voucher.BranchID)) return Forbid();
 
             var purchase = await _context.AssetPurchases
                 .Include(p => p.Branch)

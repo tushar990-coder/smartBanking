@@ -124,6 +124,8 @@ namespace Bhisi.Api.Controllers
 
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class FdMisPayoutController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -852,6 +854,16 @@ namespace Bhisi.Api.Controllers
             if (closedFy != null)
             {
                 return BadRequest($"अवैध तारीख! निवडलेली तारीख ({req.PayoutDate:dd/MM/yyyy}) बंद आर्थिक वर्षात ({closedFy.YearCode}) मोडते.");
+            }
+
+            string? misGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                req.BranchID,
+                req.PayoutDate,
+                "FD मासिक व्याज (MIS) ट्रान्सफर");
+            if (misGuardErr != null)
+            {
+                return BadRequest(misGuardErr);
             }
 
             var accountIds = req.SelectedItems.Select(x => x.FdAccountID).Distinct().ToList();

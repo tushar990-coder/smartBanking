@@ -1014,6 +1014,41 @@ namespace Bhisi.Api.Controllers
             }
         }
 
+        // POST: api/ReportPdf/BranchComparativeMis
+        [HttpPost("BranchComparativeMis")]
+        public IActionResult GenerateBranchComparativeMisPdf([FromBody] BranchComparativeMisPdfRequestDto request)
+        {
+            if (request == null || request.Rows == null || request.Rows.Count == 0)
+            {
+                return BadRequest("PDF तयार करण्यासाठी शाखानिहाय तुलनात्मक MIS डेटा उपलब्ध नाही.");
+            }
+
+            try
+            {
+                QuestPdfFontHelper.EnsureInitialized();
+
+                string format = string.Equals(request.Format?.Trim(), "Legal", StringComparison.OrdinalIgnoreCase)
+                    ? "Legal"
+                    : "A4";
+                bool isPortrait = string.Equals(request.Orientation?.Trim(), "portrait", StringComparison.OrdinalIgnoreCase);
+                string orientTag = isPortrait ? "Portrait" : "Landscape";
+                string asOnTag = (request.AsOnDate ?? DateTime.Today.ToString("yyyy-MM-dd")).Split('T')[0];
+                string fileName = $"BranchComparativeMIS_{format}_{orientTag}_{asOnTag}.pdf";
+
+                var document = new BranchComparativeMisQuestPdfDocument(request);
+                byte[] pdfBytes = document.GeneratePdf();
+
+                return File(pdfBytes, "application/pdf", fileName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "QuestPDF BranchComparativeMis generation failed.");
+                return StatusCode(
+                    StatusCodes.Status500InternalServerError,
+                    new { message = "QuestPDF शाखानिहाय तुलनात्मक MIS अहवाल तयार करताना त्रुटी आली: " + ex.Message });
+            }
+        }
+
         // POST: api/ReportPdf/ShareCertificate
         [HttpPost("ShareCertificate")]
         public IActionResult GenerateShareCertificatePdf([FromBody] ShareCertificatePdfRequestDto request)

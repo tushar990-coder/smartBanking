@@ -585,8 +585,18 @@ namespace Bhisi.Api.Helpers
                 if (effectiveVoucher != null)
                 {
                     var relRefs = await context.Vouchers
-                        .Where(rv => rv.VoucherID == vId || rv.RelatedVoucherID == vId)
+                        .Include(rv => rv.VoucherDetails)
+                        .Where(rv => rv.VoucherID == vId ||
+                                     rv.RelatedVoucherID == vId ||
+                                     (effectiveVoucher.RelatedVoucherID.HasValue && rv.VoucherID == effectiveVoucher.RelatedVoucherID.Value))
                         .ToListAsync();
+
+                    var ibtSiblingsToRemove = relRefs
+                        .Where(rv => rv.VoucherID != vId &&
+                                     rv.IsIbtVoucher &&
+                                     (rv.RelatedVoucherID == vId || effectiveVoucher.RelatedVoucherID == rv.VoucherID))
+                        .ToList();
+
                     bool relChanged = false;
                     foreach (var rv in relRefs)
                     {
@@ -597,6 +607,19 @@ namespace Bhisi.Api.Helpers
                         }
                     }
                     if (relChanged) await context.SaveChangesAsync();
+
+                    foreach (var sibling in ibtSiblingsToRemove)
+                    {
+                        var sibDetails = (sibling.VoucherDetails != null && sibling.VoucherDetails.Any())
+                            ? sibling.VoucherDetails.ToList()
+                            : await context.VoucherDetails.Where(vd => vd.VoucherID == sibling.VoucherID).ToListAsync();
+                        if (sibDetails.Any())
+                        {
+                            context.VoucherDetails.RemoveRange(sibDetails);
+                        }
+                        context.Vouchers.Remove(sibling);
+                    }
+
                     context.Vouchers.Remove(effectiveVoucher);
                 }
             }

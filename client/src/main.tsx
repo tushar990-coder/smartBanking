@@ -5,7 +5,7 @@ import './index.css'
 import App from './App'
 
 import { AuthProvider } from './context/AuthContext'
-import { getApiBaseUrl } from './utils/api'
+import { getApiBaseUrl, resolveActiveRequestBranchId, handleHttpAuthStatus, isStandaloneReportTab } from './utils/api'
 import { setupAxiosCacheAdapter, invalidateApiCache, prewarmMasterDataCache, executeCachedFetch } from './utils/apiCache'
 import { initializeAuthSessionOnBoot, getStoredAuthUserRaw, clearStoredAuthSession } from './utils/authStorage'
 
@@ -101,8 +101,9 @@ axios.interceptors.request.use((config) => {
         if (!config.headers['Authorization']) {
           config.headers['Authorization'] = `Bearer ${user.token}`;
         }
-        if (user?.branchID && !config.headers['X-Branch-ID']) {
-          config.headers['X-Branch-ID'] = user.branchID.toString();
+        const activeBranchId = resolveActiveRequestBranchId(user);
+        if (activeBranchId && !config.headers['X-Branch-ID']) {
+          config.headers['X-Branch-ID'] = activeBranchId;
         }
         if (user?.businessDate && !config.headers['X-Business-Date']) {
           config.headers['X-Business-Date'] = String(user.businessDate).split('T')[0];
@@ -121,27 +122,20 @@ prewarmMasterDataCache();
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (error.response && error.response.status === 423) {
+      handleHttpAuthStatus(423, error.config?.url || '', error.response.data);
+      return Promise.reject(error);
+    }
     if (error.response && error.response.status === 401) {
       const isLoginRequest = error.config && error.config.url && error.config.url.includes('/api/Auth/login');
       if (!isLoginRequest && getStoredAuthUserRaw()) {
-        const isStandalone = (() => {
-          try {
-            return (
-              typeof window !== 'undefined' &&
-              (new URLSearchParams(window.location.search).get('standalone') === '1' ||
-                sessionStorage.getItem('cbs_standalone_report_tab') === '1')
-            );
-          } catch {
-            return false;
-          }
-        })();
-        if (isStandalone) {
+        if (isStandaloneReportTab()) {
           console.warn('Standalone report tab received 401; preserving open report view.');
           toast.error('सत्र अद्ययावत आवश्यक — मुख्य टॅबवर लॉगिन केल्यावर पुन्हा प्रयत्न करा.');
           return Promise.reject(error);
         }
         console.warn("Session expired or unauthorized. Clearing user session.");
-        clearStoredAuthSession(false);
+        handleHttpAuthStatus(401, error.config?.url || '');
         window.location.reload();
       }
     }
@@ -200,8 +194,9 @@ window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
         if (!headers.has('Authorization')) {
           headers.set('Authorization', `Bearer ${user.token}`);
         }
-        if (user?.branchID && !headers.has('X-Branch-ID')) {
-          headers.set('X-Branch-ID', user.branchID.toString());
+        const activeBranchId = resolveActiveRequestBranchId(user);
+        if (activeBranchId && !headers.has('X-Branch-ID')) {
+          headers.set('X-Branch-ID', activeBranchId);
         }
         if (user?.businessDate && !headers.has('X-Business-Date')) {
           headers.set('X-Business-Date', String(user.businessDate).split('T')[0]);
@@ -213,11 +208,34 @@ window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
     }
   }
 
+  const fetchPromise = (urlStr && (urlStr.startsWith('/api') || urlStr.startsWith('api/') || urlStr.includes('/api/')))
+    ? executeCachedFetch(originalFetch.bind(window), urlStr, input, init)
+    : originalFetch(input, init);
+
   if (urlStr && (urlStr.startsWith('/api') || urlStr.startsWith('api/') || urlStr.includes('/api/'))) {
-    return executeCachedFetch(originalFetch.bind(window), urlStr, input, init);
+    return fetchPromise.then(async (response) => {
+      if (response.status === 401) {
+        const isLoginRequest = urlStr.toLowerCase().includes('/auth/login');
+        if (!isLoginRequest && getStoredAuthUserRaw()) {
+          if (isStandaloneReportTab()) {
+            toast.error('सत्र अद्ययावत आवश्यक — मुख्य टॅबवर लॉगिन केल्यावर पुन्हा प्रयत्न करा.');
+          } else {
+            handleHttpAuthStatus(401, urlStr);
+            window.location.reload();
+          }
+        }
+      } else if (response.status === 423) {
+        let detail: any = null;
+        try {
+          detail = await response.clone().json();
+        } catch {}
+        handleHttpAuthStatus(423, urlStr, detail);
+      }
+      return response;
+    });
   }
 
-  return originalFetch(input, init);
+  return fetchPromise;
 };
 
 import { BrowserRouter } from 'react-router-dom'

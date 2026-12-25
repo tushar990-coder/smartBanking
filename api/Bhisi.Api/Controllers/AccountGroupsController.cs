@@ -138,6 +138,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/AccountGroups
         [HttpPost]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<ActionResult<AccountGroup>> PostAccountGroup(AccountGroup accountGroup)
         {
             accountGroup.ParentGroup = null;
@@ -261,6 +262,7 @@ namespace Bhisi.Api.Controllers
 
         // PUT: api/AccountGroups/5
         [HttpPut("{id}")]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> PutAccountGroup(int id, AccountGroup accountGroup)
         {
             if (id != accountGroup.GroupID)
@@ -300,6 +302,7 @@ namespace Bhisi.Api.Controllers
 
         // DELETE: api/AccountGroups/5
         [HttpDelete("{id}")]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> DeleteAccountGroup(int id)
         {
             var accountGroup = await _context.AccountGroups.FindAsync(id);
@@ -347,6 +350,7 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/AccountGroups/UpdateSequence
         [HttpPost("UpdateSequence")]
+        [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SuperAdmin,Admin,Super Admin,SystemAdmin,HeadOffice,HO_Manager,HO Manager")]
         public async Task<IActionResult> UpdateSequence([FromBody] List<GroupSequenceDto> sequenceList)
         {
             if (sequenceList == null || !sequenceList.Any()) return BadRequest("No sequence items provided.");

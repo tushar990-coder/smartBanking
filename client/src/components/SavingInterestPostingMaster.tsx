@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { getEffectiveBranchId } from '../utils/branchAccess';
 import { formatLocalYmd, getBusinessDateStr, parseYmdAsLocalDate } from '../utils/businessDateUtils';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface CalculatedInterest {
   savingAccountID: number;
@@ -32,7 +34,7 @@ interface SavingSchemeOption {
 }
 
 const SavingInterestPostingMaster: React.FC = () => {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const [history, setHistory] = useState<InterestPostingHistory[]>([]);
   const [schemes, setSchemes] = useState<SavingSchemeOption[]>([]);
   const [savingSchemeID, setSavingSchemeID] = useState<string>('');
@@ -42,6 +44,7 @@ const SavingInterestPostingMaster: React.FC = () => {
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const activeBizStr = getBusinessDateStr(user?.businessDate);
   const activeBizDate = parseYmdAsLocalDate(activeBizStr);
@@ -69,7 +72,7 @@ const SavingInterestPostingMaster: React.FC = () => {
   useEffect(() => {
     fetchHistory();
     fetchSchemes();
-  }, []);
+  }, [globalBranchId, user?.branchID]);
 
   const fetchSchemes = async () => {
     try {
@@ -82,7 +85,9 @@ const SavingInterestPostingMaster: React.FC = () => {
 
   const fetchHistory = async () => {
     try {
-      const response = await axios.get(API_URL);
+      const effBranch = getEffectiveBranchId(user, globalBranchId);
+      const params = typeof effBranch === 'number' && effBranch > 0 ? { branchId: effBranch } : {};
+      const response = await axios.get(API_URL, { params });
       setHistory(response.data);
     } catch (err) {
       console.error('Error fetching posting history', err);
@@ -105,8 +110,10 @@ const SavingInterestPostingMaster: React.FC = () => {
     setCalculationResults([]);
 
     try {
+      const effBranch = getEffectiveBranchId(user, globalBranchId);
       const payload = {
         ...dateRange,
+        branchID: typeof effBranch === 'number' && effBranch > 0 ? effBranch : null,
         savingSchemeID: savingSchemeID ? Number(savingSchemeID) : null,
         overrideInterestRate: overrideInterestRate ? Number(overrideInterestRate) : null
       };
@@ -128,16 +135,24 @@ const SavingInterestPostingMaster: React.FC = () => {
     setPosting(true);
     setError('');
     setSuccess('');
+    setSaveSuccessModal(null);
 
     try {
+      const effBranch = getEffectiveBranchId(user, globalBranchId);
       const response = await axios.post(`${API_URL}/post`, {
         ...dateRange,
         postingDate,
+        branchID: typeof effBranch === 'number' && effBranch > 0 ? effBranch : null,
         postedBy: user?.userID || 1,
         savingSchemeID: savingSchemeID ? Number(savingSchemeID) : null,
         overrideInterestRate: overrideInterestRate ? Number(overrideInterestRate) : null
       });
-      setSuccess(response.data.message);
+      setSaveSuccessModal({
+        title: 'बचत व्याज आकारणी यशस्वी!',
+        subtitle: response.data?.message || 'व्याज सर्व निवडलेल्या बचत खात्यांवर जमा केले आहे.',
+        amountLabel: totalCalculated > 0 ? 'एकूण व्याज' : undefined,
+        amountValue: totalCalculated > 0 ? `₹${totalCalculated.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
       setCalculationResults([]);
       fetchHistory();
     } catch (err: any) {
@@ -335,6 +350,11 @@ const SavingInterestPostingMaster: React.FC = () => {
           </table>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

@@ -84,14 +84,34 @@ export function resolveWriteBranchId(
   if (userBranch && userBranch > 0) return userBranch;
 
   try {
-    const storedGlobal = sessionStorage.getItem('globalBranchId') || localStorage.getItem('globalBranchId');
-    if (storedGlobal && storedGlobal !== 'all') {
-      const parsed = Number(storedGlobal);
-      if (parsed > 0) return parsed;
+    if (isHeadOfficeUser(user)) {
+      const storedGlobal = sessionStorage.getItem('globalBranchId') || localStorage.getItem('globalBranchId');
+      if (storedGlobal && storedGlobal !== 'all') {
+        const parsed = Number(storedGlobal);
+        if (parsed > 0) return parsed;
+      }
     }
   } catch {
     // ignore storage access issues
   }
 
   return 1;
+}
+
+export function resolveBranchIdOrFallback(
+  user: BranchScopedUser | null | undefined,
+  preferredBranchId?: number | string | null | undefined,
+  globalBranchId?: number | string | null | undefined
+): number {
+  if (!isHeadOfficeUser(user)) {
+    const locked = getLockedBranchId(user);
+    if (locked && locked > 0) return locked;
+  }
+  const preferredNum = preferredBranchId !== undefined && preferredBranchId !== null && preferredBranchId !== 'all'
+    ? Number(preferredBranchId)
+    : 0;
+  if (preferredNum > 0) {
+    return preferredNum;
+  }
+  return resolveWriteBranchId(user, globalBranchId);
 }

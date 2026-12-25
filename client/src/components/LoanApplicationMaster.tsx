@@ -6,7 +6,7 @@ import MemberSearchSelect, { MemberOption } from './common/MemberSearchSelect';
 import CustomerSearchSelect from './common/CustomerSearchSelect';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
-import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import {
   Landmark,
   CheckCircle2,
@@ -47,6 +47,7 @@ import {
 import LoanApplicationPrintModal from './LoanApplicationPrintModal';
 import DepositCollateralSelectorModal, { EligibleDeposit } from './DepositCollateralSelectorModal';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 export interface Member extends MemberOption {
   name?: string;
@@ -288,6 +289,14 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(initialSuccessMessage || '');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
+  const pendingAfterSaveModalRef = useRef<(() => void) | null>(null);
+  const handleCloseSaveSuccessModal = () => {
+    const nextAction = pendingAfterSaveModalRef.current;
+    pendingAfterSaveModalRef.current = null;
+    setSaveSuccessModal(null);
+    if (nextAction) nextAction();
+  };
   const [scheduleData, setScheduleData] = useState<any[]>([]);
   const [showListModal, setShowListModal] = useState(false);
   const [guarantor1Summary, setGuarantor1Summary] = useState<GuarantorSummary | null>(null);
@@ -715,7 +724,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       })
       .catch(err => console.error('Failed to load branches', err));
 
-    axios.get('/api/LoanRates', { params: { branchId: formData.branchID || user?.branchID || 1 } })
+    axios.get('/api/LoanRates', { params: { branchId: resolveBranchIdOrFallback(user, formData.branchID, globalBranchId) } })
       .then(ratesRes => {
         if (Array.isArray(ratesRes.data)) {
           setLoanRates(ratesRes.data);
@@ -955,7 +964,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
     setLastSchemeLegacyNo('');
     setSchemeLegacyAccounts([]);
     stopCamera();
-    const targetBranch = selectedBranchId || initialBranchId || 1;
+    const targetBranch = resolveBranchIdOrFallback(user, selectedBranchId || initialBranchId, globalBranchId);
     setFormData({
       ...initialFormState,
       branchID: targetBranch,
@@ -993,7 +1002,7 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
 
       const payload: any = {
         ...formData,
-        branchID: Number(formData.branchID || selectedBranchId || 1),
+        branchID: resolveBranchIdOrFallback(user, formData.branchID || selectedBranchId, globalBranchId),
         customerID: Number(formData.customerID),
         coCustomerID: formData.coCustomerID && Number(formData.coCustomerID) > 0 ? Number(formData.coCustomerID) : null,
         coCustomer2ID: formData.coCustomer2ID && Number(formData.coCustomer2ID) > 0 ? Number(formData.coCustomer2ID) : null,
@@ -1021,16 +1030,15 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       delete payload.recommendedByDirector;
 
       let savedAppId = formData.loanApplicationID;
+      const isEditingApp = Boolean(formData.loanApplicationID);
       if (formData.loanApplicationID) {
         await axios.put(`/api/LoanApplications/${formData.loanApplicationID}`, payload);
         savedData = { ...payload };
-        setSuccess(`कर्ज अर्ज #${formData.applicationNo || formData.loanApplicationID} यशस्वीरित्या अद्यतनित झाला!`);
       } else {
         delete payload.loanApplicationID;
         const res = await axios.post('/api/LoanApplications', payload);
         savedData = res.data;
         savedAppId = res.data.loanApplicationID;
-        setSuccess(`नवीन कर्ज अर्ज #${res.data.applicationNo || res.data.loanApplicationID} यशस्वीरीत्या सेव्ह झाला!`);
       }
 
       if (savedAppId && depositCollaterals.length > 0) {
@@ -1105,13 +1113,27 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       }
       fetchData();
 
+      const resolvedAppNo = String(savedData?.applicationNo || formData.applicationNo || savedAppId || '');
+      const reqAmt = Number(savedData?.requestedAmount ?? formData.requestedAmount ?? 0);
+      const modalData: OpeningBalanceSuccessModalData = {
+        title: isEditingApp ? 'कर्ज अर्ज अद्यतनित झाला!' : 'नवीन कर्ज अर्ज सेव्ह झाला!',
+        subtitle: isEditingApp
+          ? `कर्ज अर्ज #${resolvedAppNo} यशस्वीरित्या अद्यतनित झाला!`
+          : `नवीन कर्ज अर्ज #${resolvedAppNo} यशस्वीरीत्या सेव्ह झाला!`,
+        details: [
+          { label: 'अर्ज क्र.', value: resolvedAppNo, mono: true },
+        ],
+        amountLabel: reqAmt > 0 ? 'मागणी रक्कम' : undefined,
+        amountValue: reqAmt > 0 ? `₹${reqAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      };
+
       if (onNext) {
-        onNext(savedData);
+        pendingAfterSaveModalRef.current = () => onNext(savedData);
+        setSaveSuccessModal(modalData);
       } else {
-        const msg = formData.loanApplicationID
-          ? `कर्ज अर्ज #${formData.applicationNo || formData.loanApplicationID} यशस्वीरित्या अद्यतनित झाला!`
-          : `नवीन कर्ज अर्ज #${savedData?.applicationNo || savedAppId} यशस्वीरीत्या सेव्ह झाला!`;
-        handleResetForm(msg);
+        handleResetForm();
+        pendingAfterSaveModalRef.current = null;
+        setSaveSuccessModal(modalData);
       }
     } catch (err: any) {
       console.error(err);
@@ -1486,7 +1508,11 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
       try {
         await axios.delete(`/api/LoanApplications/${id}`);
         fetchData();
-        setSuccess('कर्ज अर्ज यशस्वीरित्या डिलीट करण्यात आला.');
+        pendingAfterSaveModalRef.current = null;
+        setSaveSuccessModal({
+          title: 'कर्ज अर्ज डिलीट झाला!',
+          subtitle: 'कर्ज अर्ज यशस्वीरित्या डिलीट करण्यात आला.',
+        });
       } catch (err: any) {
         console.error(err);
         const msg = err.response?.data?.message || (typeof err.response?.data === 'string' ? err.response.data : err.message);
@@ -4129,6 +4155,11 @@ const LoanApplicationMaster: React.FC<LoanApplicationMasterProps> = ({ onNext, e
           onClose={() => setPrintApplication(null)}
         />
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={handleCloseSaveSuccessModal}
+      />
 
     </div>
   );

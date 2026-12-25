@@ -6,6 +6,8 @@ import BankLedgerSelect from './common/BankLedgerSelect';
 import { RawLedgerItem } from '../utils/bankLedgerUtils';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
+import api from '../utils/api';
 
 interface Category {
   categoryID: number;
@@ -43,7 +45,7 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
   const [ledgers, setLedgers] = useState<Ledger[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const API_URL = '/api';
 
@@ -138,24 +140,16 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
     if (!effectiveVoucherId) return;
     setActionLoading(true);
     try {
-      const res = await fetch('/api/VoucherPosting/Post', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify([Number(effectiveVoucherId)])
-      });
-      if (res.ok) {
-        alert('मालमत्ता खरेदी व्हाउचर यशस्वीरित्या पास (मंजूर) करण्यात आले!');
-        if (onNavigate) {
-          onNavigate('voucher-posting');
-        } else {
-          window.location.href = '/?tab=voucher-posting';
-        }
+      await api.post('/api/VoucherPosting/Post', [Number(effectiveVoucherId)]);
+      alert('मालमत्ता खरेदी व्हाउचर यशस्वीरित्या पास (मंजूर) करण्यात आले!');
+      if (onNavigate) {
+        onNavigate('voucher-posting');
       } else {
-        const err = await res.json().catch(() => ({}));
-        alert('पासिंग अयशस्वी: ' + (err.message || 'सर्व्हर त्रुटी'));
+        window.location.href = '/?tab=voucher-posting';
       }
-    } catch (e) {
-      alert('सर्व्हर त्रुटी.');
+    } catch (e: any) {
+      const err = e?.response?.data;
+      alert('पासिंग अयशस्वी: ' + (typeof err === 'string' ? err : (err?.message || 'सर्व्हर त्रुटी')));
     } finally {
       setActionLoading(false);
     }
@@ -168,23 +162,17 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
     }
     setActionLoading(true);
     try {
-      const res = await fetch(`/api/VoucherPosting/${effectiveVoucherId}?reason=${encodeURIComponent(rejectReason)}`, {
-        method: 'DELETE'
-      });
-      if (res.ok) {
-        alert('मालमत्ता खरेदी व्हाउचर नामंजूर / रद्द करण्यात आले!');
-        setRejectModalOpen(false);
-        if (onNavigate) {
-          onNavigate('voucher-posting');
-        } else {
-          window.location.href = '/?tab=voucher-posting';
-        }
+      await api.delete(`/api/VoucherPosting/${effectiveVoucherId}?reason=${encodeURIComponent(rejectReason)}`);
+      alert('मालमत्ता खरेदी व्हाउचर नामंजूर / रद्द करण्यात आले!');
+      setRejectModalOpen(false);
+      if (onNavigate) {
+        onNavigate('voucher-posting');
       } else {
-        const err = await res.json().catch(() => ({}));
-        alert('रद्द करणे अयशस्वी: ' + (err.message || 'सर्व्हर त्रुटी'));
+        window.location.href = '/?tab=voucher-posting';
       }
-    } catch (e) {
-      alert('सर्व्हर त्रुटी.');
+    } catch (e: any) {
+      const err = e?.response?.data;
+      alert('रद्द करणे अयशस्वी: ' + (typeof err === 'string' ? err : (err?.message || 'सर्व्हर त्रुटी')));
     } finally {
       setActionLoading(false);
     }
@@ -261,7 +249,6 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     // Validations
     if (!formData.categoryID || formData.categoryID === 0) {
@@ -296,7 +283,14 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
           bankLedgerID: formData.purchase.paymentMode === 'Bank' ? formData.purchase.bankLedgerID : null,
         },
       });
-      setSuccess('मालमत्ता खरेदी यशस्वीरित्या जतन झाली आणि मालमत्ता तयार झाल्या! (Asset purchase recorded and assets created successfully!)');
+      const savedTotal = Number(formData.purchase.totalAmount || 0);
+      setSaveSuccessModal({
+        title: 'मालमत्ता खरेदी जतन झाली!',
+        subtitle: 'मालमत्ता खरेदी यशस्वीरित्या जतन झाली आणि मालमत्ता तयार झाल्या!',
+        details: formData.purchase.invoiceNo ? [{ label: 'बिल क्र.', value: String(formData.purchase.invoiceNo), mono: true }] : undefined,
+        amountLabel: savedTotal > 0 ? 'एकूण खरेदी रक्कम' : undefined,
+        amountValue: savedTotal > 0 ? `₹${savedTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
       // Reset form
       setFormData({
         purchase: {
@@ -364,7 +358,6 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
         <form onSubmit={handleSubmit} className="p-4 space-y-4">
           <fieldset disabled={isPassing} className="space-y-4">
           {error && <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-1.5 rounded-sm text-xs font-semibold">{error}</div>}
-          {success && <div className="bg-green-50 border border-green-200 text-green-700 px-3 py-1.5 rounded-sm text-xs font-semibold">{success}</div>}
 
           {/* Section 1: Invoice Details */}
           <div className="space-y-2">
@@ -612,6 +605,11 @@ const AssetPurchaseForm: React.FC<AssetPurchaseFormProps> = ({ onNavigate, vouch
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

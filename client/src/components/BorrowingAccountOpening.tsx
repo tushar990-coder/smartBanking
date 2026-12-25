@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { resolveWriteBranchId } from '../utils/branchAccess';
 import axios from 'axios';
 import { toast } from 'react-hot-toast';
 import {
@@ -81,7 +82,7 @@ const diffDaysIso = (fromIso: string, toIso: string): number => {
 };
 
 export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccountOpeningProps) {
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const activeBizDate = getBusinessDateStr(user?.businessDate);
 
   const [institutions, setInstitutions] = useState<any[]>([]);
@@ -438,7 +439,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
     if (!newInst.institutionName.trim()) return;
     try {
       const res = await axios.post('/api/Borrowings/lender-institutions', {
-        branchID: Number(user?.branchID || 1),
+        branchID: resolveWriteBranchId(user, globalBranchId),
         ...newInst
       });
       const created = res.data?.institution;
@@ -492,7 +493,7 @@ export default function BorrowingAccountOpening({ onNavigate }: BorrowingAccount
     setSaving(true);
     try {
       const payload = {
-        branchID: Number(user?.branchID || 1),
+        branchID: resolveWriteBranchId(user, globalBranchId),
         lenderInstitutionID: form.lenderInstitutionID ? Number(form.lenderInstitutionID) : null,
         lenderName: form.lenderName,
         lenderBranchName: form.lenderBranchName,

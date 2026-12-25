@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import {
-  CheckCircle2,
   AlertTriangle,
   Banknote,
   Printer,
@@ -15,6 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface NoticeOption {
   demandNoticeId: number;
@@ -120,7 +120,7 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
   const [validating, setValidating] = useState(false);
   const [valResult, setValResult] = useState<{ isValid: boolean; errors: string[]; warnings: string[] } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   useEffect(() => {
     if (user?.businessDate) {
@@ -366,7 +366,6 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
 
   const handleSubmitBulk = async () => {
     setErrorMsg('');
-    setSuccessMsg('');
     const ok = await handleValidateBulk();
     if (!ok) return;
 
@@ -381,7 +380,17 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
     setSubmitting(true);
     try {
       const res = await axios.post('/api/DemandRecoveries/process-bulk', buildBulkPayload());
-      setSuccessMsg(res.data?.message || 'बल्क पगार वसुली यशस्वीरीत्या नोंदवली गेली!');
+      const savedVoucherNo = String(res.data?.voucherNo || '');
+      const savedCount = selectedMemberCount;
+      const savedTotal = totalBulkReceived;
+      setSaveSuccessModal({
+        title: 'बल्क पगार वसुली नोंदवली!',
+        subtitle: res.data?.message || 'बल्क पगार वसुली यशस्वीरीत्या नोंदवली गेली!',
+        badges: savedVoucherNo ? [{ label: 'व्हाउचर', value: savedVoucherNo, tone: 'emerald' }] : undefined,
+        details: [{ label: 'एकूण कर्मचारी', value: `${savedCount} कर्मचारी` }],
+        amountLabel: 'एकूण वसुली',
+        amountValue: `₹${fmtDec(savedTotal)}`,
+      });
       setIdempotencyKey(`DMD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       setValResult(null);
       await loadInitialData();
@@ -506,12 +515,6 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
           <AlertTriangle size={15} /> {errorMsg}
         </div>
       )}
-      {successMsg && (
-        <div className="mb-2 p-2 rounded border border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold flex items-center gap-1.5">
-          <CheckCircle2 size={15} /> {successMsg}
-        </div>
-      )}
-
       {tab === 'process' ? (
         <div className="space-y-3">
           {/* Step 1: Select Saved Notice(s) & Payment Details */}
@@ -945,6 +948,11 @@ export default function DemandRecoveryMaster({ initialNoticeId, onNavigate }: De
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

@@ -9,6 +9,8 @@ namespace Bhisi.Api.Models
         [Key]
         public int ClosingID { get; set; }
 
+        public int? BranchID { get; set; }
+
         [Required]
         public int SavingAccountID { get; set; }
         

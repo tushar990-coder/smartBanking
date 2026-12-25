@@ -16,7 +16,7 @@ import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr, parseYmdAsLocalDate, formatLocalYmd } from '../utils/businessDateUtils';
-import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
 interface EligibleLoan {
@@ -185,7 +185,7 @@ export default function Sec101NoticeMaster({
   const [loans, setLoans] = useState<EligibleLoan[]>([]);
   const [notices, setNotices] = useState<NoticeRecord[]>([]);
   const [sanstha, setSanstha] = useState<any>(null);
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => propBranchId || user?.branchID || 1);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => resolveWriteBranchId(user, propBranchId || globalBranchId));
   const [branches, setBranches] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'create' | 'history'>('create');

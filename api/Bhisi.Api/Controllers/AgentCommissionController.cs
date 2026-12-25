@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 using System;
 using System.Collections.Generic;
@@ -11,6 +13,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AgentCommissionController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -22,11 +26,20 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/AgentCommission/Settings
         [HttpGet("Settings")]
-        public async Task<ActionResult<IEnumerable<PigmyCommissionSetting>>> GetSettings()
+        public async Task<ActionResult<IEnumerable<PigmyCommissionSetting>>> GetSettings([FromQuery] int? branchId = null)
         {
-            return await _context.PigmyCommissionSettings
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
+            var query = _context.PigmyCommissionSettings
                 .AsNoTracking()
                 .Include(s => s.Agent)
+                .AsQueryable();
+
+            if (effBranch.HasValue && effBranch.Value > 0)
+            {
+                query = query.Where(s => s.AgentId == null || (s.Agent != null && s.Agent.BranchID == effBranch.Value));
+            }
+
+            return await query
                 .OrderByDescending(s => s.SettingId)
                 .ToListAsync();
         }
@@ -36,6 +49,19 @@ namespace Bhisi.Api.Controllers
         public async Task<ActionResult<PigmyCommissionSetting>> CreateSetting([FromBody] PigmyCommissionSetting setting)
         {
             if (setting == null) return BadRequest("वैध माहिती पुरवा.");
+
+            if (setting.AgentId.HasValue && setting.AgentId.Value > 0)
+            {
+                var agentBranch = await _context.PigmyAgents
+                    .Where(a => a.PigmyAgentID == setting.AgentId.Value)
+                    .Select(a => (int?)a.BranchID)
+                    .FirstOrDefaultAsync();
+                if (agentBranch.HasValue && !User.CanAccessBranch(agentBranch.Value)) return Forbid();
+            }
+            else if (!User.IsHeadOfficeAdmin())
+            {
+                return Forbid();
+            }
 
             string prod = string.IsNullOrWhiteSpace(setting.ProductType) ? "PIGMY" : setting.ProductType.ToUpper();
             setting.ProductType = prod;
@@ -74,8 +100,19 @@ namespace Bhisi.Api.Controllers
         [HttpDelete("Settings/{id}")]
         public async Task<IActionResult> DeleteSetting(int id)
         {
-            var setting = await _context.PigmyCommissionSettings.FindAsync(id);
+            var setting = await _context.PigmyCommissionSettings
+                .Include(s => s.Agent)
+                .FirstOrDefaultAsync(s => s.SettingId == id);
             if (setting == null) return NotFound("सेटिंग सापडली नाही.");
+
+            if (setting.AgentId.HasValue && setting.Agent != null)
+            {
+                if (setting.Agent.BranchID.HasValue && !User.CanAccessBranch(setting.Agent.BranchID.Value)) return Forbid();
+            }
+            else if (!User.IsHeadOfficeAdmin())
+            {
+                return Forbid();
+            }
 
             _context.PigmyCommissionSettings.Remove(setting);
             await _context.SaveChangesAsync();
@@ -89,6 +126,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] int? agentId,
             [FromQuery] string? productType)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.PigmyAgentCommissions
                 .AsNoTracking()
                 .Include(c => c.Agent)
@@ -100,9 +138,9 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(c => c.AgentId == agentId.Value);
             }
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(c => c.Agent != null && c.Agent.BranchID == branchId.Value);
+                query = query.Where(c => c.Agent != null && c.Agent.BranchID == effBranch.Value);
             }
 
             if (!string.IsNullOrWhiteSpace(productType) && productType != "ALL")
@@ -122,6 +160,7 @@ namespace Bhisi.Api.Controllers
             [FromQuery] DateTime? toDate,
             [FromQuery] string? productType)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.PigmyAgentCommissions
                 .AsNoTracking()
                 .Include(c => c.Agent)
@@ -134,9 +173,9 @@ namespace Bhisi.Api.Controllers
                 query = query.Where(c => c.AgentId == agentId.Value);
             }
 
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(c => c.Agent != null && c.Agent.BranchID == branchId.Value);
+                query = query.Where(c => c.Agent != null && c.Agent.BranchID == effBranch.Value);
             }
 
             if (!string.IsNullOrWhiteSpace(productType) && productType != "ALL")
@@ -194,7 +233,12 @@ namespace Bhisi.Api.Controllers
         [HttpPost("Calculate")]
         public async Task<IActionResult> Calculate([FromBody] CalculateRequest request)
         {
+            int? effBranch = User.ResolveOptionalBranchId(null);
             var agentQuery = _context.PigmyAgents.Where(a => a.Status == "Active").AsQueryable();
+            if (effBranch.HasValue && effBranch.Value > 0)
+            {
+                agentQuery = agentQuery.Where(a => a.BranchID == effBranch.Value);
+            }
             if (request.AgentId.HasValue && request.AgentId.Value > 0)
             {
                 agentQuery = agentQuery.Where(a => a.PigmyAgentID == request.AgentId.Value);
@@ -370,12 +414,13 @@ namespace Bhisi.Api.Controllers
                 .FirstOrDefaultAsync(c => c.CommissionId == request.CommissionId);
 
             if (commission == null) return NotFound("कमिशन रेकॉर्ड सापडला नाही.");
+            if (commission.Agent?.BranchID.HasValue == true && !User.CanAccessBranch(commission.Agent.BranchID.Value)) return Forbid();
             if (commission.Status == "PAID") return BadRequest("हे कमिशन आधीच अदा करण्यात आले आहे.");
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                var branchId = commission.Agent?.BranchID ?? request.BranchId;
+                var branchId = commission.Agent?.BranchID ?? User.ResolveRequiredBranchId(request.BranchId);
 
                 // Find or assign Pigmy Commission Expense Ledger
                 Ledger? expenseLedger = null;

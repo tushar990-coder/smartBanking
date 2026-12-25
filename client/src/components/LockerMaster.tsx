@@ -11,7 +11,6 @@ import {
   Save, 
   X, 
   RotateCcw, 
-  CheckCircle, 
   XCircle, 
   AlertCircle, 
   Key, 
@@ -27,6 +26,7 @@ import {
   ShieldAlert,
   Building
 } from 'lucide-react';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface LockerType {
   lockerTypeID: number;
@@ -75,6 +75,7 @@ const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment }) =>
   const [mainTab, setMainTab] = useState<'grid' | 'table'>('grid');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   // Single Form Modal State
   const [isSingleModalOpen, setIsSingleModalOpen] = useState(false);
@@ -109,6 +110,11 @@ const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment }) =>
   });
 
   const showMsg = (text: string, type: 'success' | 'error' = 'success') => {
+    if (type === 'success') {
+      setMessage(null);
+      setSaveSuccessModal({ title: 'यशस्वी नोंद!', subtitle: text });
+      return;
+    }
     setMessage({ text, type });
     setTimeout(() => setMessage(null), 4000);
   };
@@ -412,11 +418,9 @@ const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment }) =>
       </div>
 
       {/* Alert Messages */}
-      {message && (
-        <div className={`p-2.5 rounded-md text-xs font-bold flex items-center space-x-2 shadow-xs border ${
-          message.type === 'success' ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-red-50 text-red-900 border-red-300'
-        }`}>
-          {message.type === 'success' ? <CheckCircle className="w-4 h-4 text-emerald-600" /> : <AlertCircle className="w-4 h-4 text-red-600" />}
+      {message && message.type === 'error' && (
+        <div className="p-2.5 rounded-md text-xs font-bold flex items-center space-x-2 shadow-xs border bg-red-50 text-red-900 border-red-300">
+          <AlertCircle className="w-4 h-4 text-red-600" />
           <span>{message.text}</span>
         </div>
       )}
@@ -1068,6 +1072,11 @@ const LockerMaster: React.FC<LockerMasterProps> = ({ onNavigateToAllotment }) =>
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

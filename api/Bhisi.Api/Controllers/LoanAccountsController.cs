@@ -4575,13 +4575,19 @@ namespace Bhisi.Api.Controllers
 
         // POST: api/LoanAccounts/Import
         [HttpPost("Import")]
-        public async Task<IActionResult> ImportLoans([FromBody] List<LoanImportRowDto> rows)
+        public async Task<IActionResult> ImportLoans([FromBody] List<LoanImportRowDto> rows, [FromQuery] int? branchId = null)
         {
             string? lockError = await Helpers.BranchLedgerBalanceHelper.CheckOpeningBalanceLockedErrorAsync(_context);
             if (lockError != null) return Conflict(new { message = lockError });
 
             if (rows == null || !rows.Any())
                 return BadRequest("No rows provided for import.");
+
+            bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+            bool isHo = !isAuthenticated || User.IsHeadOfficeAdmin();
+            int effectiveBranchId = isAuthenticated
+                ? User.ResolveRequiredBranchId(branchId.HasValue && branchId.Value > 0 ? branchId : null)
+                : (branchId.HasValue && branchId.Value > 0 ? branchId.Value : 1);
 
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
@@ -4594,6 +4600,11 @@ namespace Bhisi.Api.Controllers
                 {
                     // 1. Map Member by CIFNo
                     var customer = await _context.Customers.FirstOrDefaultAsync(c => c.CIFNo == row.CIFNo);
+                    if (isAuthenticated && !isHo && customer != null && customer.BranchID > 0 && customer.BranchID != effectiveBranchId)
+                    {
+                        errors.Add($"Row with Loan {row.LoanAccountNo}: दुसऱ्या शाखेतील खातेदाराचे कर्ज इम्पोर्ट करता येत नाही.");
+                        continue;
+                    }
                     var member = customer != null ? await _context.Members.Include(m => m.Customer).FirstOrDefaultAsync(m => m.CustomerID == customer.CustomerID) : null;
                     if (member == null)
                     {
@@ -4619,7 +4630,7 @@ namespace Bhisi.Api.Controllers
                     // 4. Create LoanAccount
                     var loanAccount = new LoanAccount
                     {
-                        BranchID = 1, // Default branch
+                        BranchID = effectiveBranchId,
                         CustomerID = customer?.CustomerID,
                         MemberID = member.MemberID,
                         LoanRateID = loanRate.LoanRateID,

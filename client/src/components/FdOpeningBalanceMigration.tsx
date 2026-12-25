@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import api from '../utils/api';
 import { useAuth } from '../context/AuthContext';
-import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
+import { getLockedBranchId, isHeadOfficeUser, resolveBranchIdOrFallback, resolveWriteBranchId } from '../utils/branchAccess';
 import SearchableSelect from './SearchableSelect';
 import { getCachedMasterData, invalidateApiCache, safeArray, filterSchemesForBranch } from '../utils/apiCache';
 import CustomerSearchSelect, { CustomerOption, CustomerSearchSelectHandle } from './common/CustomerSearchSelect';
@@ -154,7 +154,7 @@ const formatDurationDisplay = (acc: FdAccountRecord): string => {
 
 const FdOpeningBalanceMigration: React.FC = () => {
   const obLock = useOpeningBalanceLock();
-  const { user } = useAuth();
+  const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const [customers, setCustomers] = useState<Customer[]>(() =>
     safeArray(getCachedMasterData('/api/Customers?lightweight=true'))
@@ -331,7 +331,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
 
   const fetchSchemes = async (bId?: number) => {
     try {
-      const activeBranch = bId !== undefined ? bId : (formData.branchID || 1);
+      const activeBranch = resolveBranchIdOrFallback(user, bId !== undefined ? bId : formData.branchID, globalBranchId);
       const url = activeBranch ? `/FdSchemes?branchId=${activeBranch}` : `/FdSchemes`;
       const response = await api.get(url);
       if (isMountedRef.current) {
@@ -1035,7 +1035,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
     setIsManualMaturityDateEdited(false);
     setIsManualRateEdited(false);
     setMatchedSlab(null);
-    const bId = formData.branchID || 1;
+    const bId = resolveBranchIdOrFallback(user, formData.branchID, globalBranchId);
     setFormData({
       branchID: bId,
       customerID: 0,
@@ -1075,7 +1075,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
     setMatchedSlab(slabRes.matchedSlab);
 
     setFormData({
-      branchID: acc.branchID || 1,
+      branchID: resolveBranchIdOrFallback(user, acc.branchID, globalBranchId),
       customerID: custId,
       isSeniorCitizen: isSenior,
       fdSchemeID: acc.fdSchemeID || 0,
@@ -2695,7 +2695,7 @@ const FdOpeningBalanceMigration: React.FC = () => {
           <FdOpeningBalanceExcelImportModal
             isOpen={showExcelImportModal}
             onClose={() => setShowExcelImportModal(false)}
-            defaultBranchId={formData.branchID || 1}
+            defaultBranchId={resolveBranchIdOrFallback(user, formData.branchID, globalBranchId)}
             defaultSchemeId={formData.fdSchemeID || 0}
             branches={branches}
             schemes={schemes}

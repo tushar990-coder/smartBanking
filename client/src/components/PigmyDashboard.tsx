@@ -90,7 +90,7 @@ export default function PigmyDashboard({ onNavigate }: PigmyDashboardProps) {
     },
     {
       id: 'pigmy-closure',
-      titleMr: 'पिग्मी खाते बंद',
+      titleMr: 'पिग्मी विड्रॉल व खाते बंद व्यवस्थापन',
       titleEn: 'CLOSING',
       subtitleMr: 'मुदतपूर्ती व खाते समाप्ती',
       icon: AnimatedAccountCloseIcon,

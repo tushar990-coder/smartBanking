@@ -2,16 +2,20 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class SavingInterestPostingsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -23,13 +27,25 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/SavingInterestPostings
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetSavingInterestPostings()
+        public async Task<ActionResult<IEnumerable<object>>> GetSavingInterestPostings([FromQuery] int? branchId = null)
         {
-            var postings = await _context.SavingInterestPostings
+            int? scopedBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
+            bool isHo = User.IsHeadOfficeAdmin();
+
+            var query = _context.SavingInterestPostings
                 .Include(p => p.FinancialYear)
+                .AsQueryable();
+
+            if (scopedBranch.HasValue && scopedBranch.Value > 0)
+            {
+                query = query.Where(p => p.BranchID == scopedBranch.Value || (p.BranchID == null && isHo));
+            }
+
+            var postings = await query
                 .OrderByDescending(p => p.PostedOn)
                 .Select(p => new {
                     p.PostingID,
+                    p.BranchID,
                     FinancialYearCode = p.FinancialYear != null ? p.FinancialYear.YearCode : "",
                     p.PeriodStart,
                     p.PeriodEnd,
@@ -51,8 +67,15 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("Start date must be before end date.");
             }
 
+            int? scopedBranch = User.ResolveOptionalBranchId(request.BranchID > 0 ? request.BranchID : null);
+
             var accountQuery = _context.SavingAccountMasters
                 .Where(a => a.Status == "Active");
+
+            if (scopedBranch.HasValue && scopedBranch.Value > 0)
+            {
+                accountQuery = accountQuery.Where(a => a.BranchID == scopedBranch.Value);
+            }
 
             if (request.SavingSchemeID.HasValue && request.SavingSchemeID.Value > 0)
             {
@@ -106,13 +129,17 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("Start date must be before end date.");
             }
 
-            // 1. Idempotency Check: Prevent duplicate interest posting for overlapping periods (scoped by scheme when SavingSchemeID is supplied)
+            int? scopedBranch = User.ResolveOptionalBranchId(request.BranchID > 0 ? request.BranchID : null);
+            int effectiveUserId = request.PostedBy > 0 ? request.PostedBy : User.GetUserId();
+
+            // 1. Idempotency Check: Prevent duplicate interest posting for overlapping periods (scoped by branch & scheme)
             string schemeTag = (request.SavingSchemeID.HasValue && request.SavingSchemeID.Value > 0)
                 ? $"[SCH-{request.SavingSchemeID.Value}]"
                 : string.Empty;
 
             bool isAlreadyPosted = await _context.SavingInterestPostings
                 .AnyAsync(p => (request.PeriodStart <= p.PeriodEnd && request.PeriodEnd >= p.PeriodStart) &&
+                               (!scopedBranch.HasValue || scopedBranch.Value <= 0 || p.BranchID == scopedBranch.Value || p.BranchID == null) &&
                                (string.IsNullOrEmpty(schemeTag)
                                    ? (p.VoucherNo == null || !p.VoucherNo.Contains("[SCH-"))
                                    : (p.VoucherNo != null && p.VoucherNo.Contains(schemeTag))));
@@ -182,6 +209,10 @@ namespace Bhisi.Api.Controllers
             try
             {
                 var accQuery = _context.SavingAccountMasters.Where(a => a.Status == "Active");
+                if (scopedBranch.HasValue && scopedBranch.Value > 0)
+                {
+                    accQuery = accQuery.Where(a => a.BranchID == scopedBranch.Value);
+                }
                 if (request.SavingSchemeID.HasValue && request.SavingSchemeID.Value > 0)
                 {
                     accQuery = accQuery.Where(a => a.SavingSchemeID == request.SavingSchemeID.Value);
@@ -193,6 +224,17 @@ namespace Bhisi.Api.Controllers
                 var generatedVoucherNos = new List<string>();
                 var now = DateTime.Now;
                 DateTime effPostDate = request.PostingDate?.Date ?? request.PeriodEnd.Date;
+
+                string? savIntGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                    _context,
+                    branchGroups.Select(g => g.Key),
+                    effPostDate,
+                    "बचत व्याज पोस्टिंग");
+                if (savIntGuardErr != null)
+                {
+                    await dbTransaction.RollbackAsync();
+                    return BadRequest(savIntGuardErr);
+                }
                 var todayStr = effPostDate.ToString("yyyyMMdd");
 
                 var lastVoucher = await _context.Vouchers.OrderByDescending(v => v.VoucherID).FirstOrDefaultAsync();
@@ -243,7 +285,7 @@ namespace Bhisi.Api.Controllers
                                 Amount = interest,
                                 BalanceAfterTxn = account.CurrentBalance,
                                 Narration = $"{schemePrefix}वार्षिक व्याज जमा ({usedRate:N2}% दराने, {request.PeriodStart:dd/MM/yyyy} ते {request.PeriodEnd:dd/MM/yyyy})",
-                                CreatedBy = request.PostedBy,
+                                CreatedBy = effectiveUserId,
                                 CreatedOn = now
                             };
                             branchTxns.Add(txn);
@@ -265,7 +307,7 @@ namespace Bhisi.Api.Controllers
                             VoucherType = "Journal",
                             TotalAmount = branchTotalInterest,
                             Narration = $"{(currentSetting?.SchemeName ?? "Savings")} Interest Posting for branch {branchCode} ({request.PeriodStart:dd/MM/yyyy} to {request.PeriodEnd:dd/MM/yyyy})",
-                            CreatedBy = request.PostedBy,
+                            CreatedBy = effectiveUserId,
                             VoucherDetails = new List<VoucherDetail>
                             {
                                 new VoucherDetail { LedgerID = expLedgerId, DrCr = "Dr", Amount = branchTotalInterest },
@@ -297,13 +339,16 @@ namespace Bhisi.Api.Controllers
 
                     var posting = new SavingInterestPosting
                     {
+                        BranchID = scopedBranch.HasValue && scopedBranch.Value > 0
+                            ? scopedBranch.Value
+                            : (branchGroups.Count == 1 ? branchGroups[0].Key : (int?)null),
                         FinancialYearID = activeYear.FinancialYearID,
                         PeriodStart = request.PeriodStart,
                         PeriodEnd = request.PeriodEnd,
                         TotalInterest = grandTotalInterest,
                         VoucherNo = trackedVoucherNos,
                         PostedOn = DateTime.Now,
-                        PostedBy = request.PostedBy
+                        PostedBy = effectiveUserId
                     };
                     _context.SavingInterestPostings.Add(posting);
                     await _context.SaveChangesAsync();
@@ -409,6 +454,7 @@ namespace Bhisi.Api.Controllers
 
     public class InterestCalculationRequest
     {
+        public int? BranchID { get; set; }
         public DateTime PeriodStart { get; set; }
         public DateTime PeriodEnd { get; set; }
         public int? SavingSchemeID { get; set; }
@@ -417,6 +463,7 @@ namespace Bhisi.Api.Controllers
 
     public class InterestPostingRequest
     {
+        public int? BranchID { get; set; }
         public DateTime PeriodStart { get; set; }
         public DateTime PeriodEnd { get; set; }
         public DateTime? PostingDate { get; set; }

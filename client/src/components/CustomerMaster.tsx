@@ -16,6 +16,7 @@ import { isValidAadhaar, isValidPAN, maskAadhaar } from '../utils/kycValidation'
 import CustomerBulkEntry from './CustomerBulkEntry';
 import DoorstepPermissionsModal from './DoorstepPermissionsModal';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Customer {
   customerID: number;
@@ -114,6 +115,18 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
     legacyCustomerNo?: string;
   } | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
+  const focusLegacyAfterModalRef = useRef<boolean>(false);
+  const handleCloseSaveSuccessModal = () => {
+    const shouldFocus = focusLegacyAfterModalRef.current;
+    focusLegacyAfterModalRef.current = false;
+    setSaveSuccessModal(null);
+    if (shouldFocus) {
+      window.setTimeout(() => {
+        legacyCustomerNoInputRef.current?.focus();
+      }, 60);
+    }
+  };
   const [isListModalOpen, setIsListModalOpen] = useState(false);
   const [isBulkEntryOpen, setIsBulkEntryOpen] = useState(false);
 
@@ -857,11 +870,18 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
 
         if (res.ok) {
           const resData = await res.json();
-          alert(`नवीन खातेदार आणि पिग्मी खाते यशस्वीरित्या तयार झाले.\nCIF: ${resData.cifNo}\nPigmy A/c: ${resData.pigmyAccountNo || 'N/A'}`);
+          focusLegacyAfterModalRef.current = true;
+          setSaveSuccessModal({
+            title: 'नवीन खातेदार व पिग्मी खाते तयार!',
+            subtitle: 'नवीन खातेदार आणि पिग्मी खाते यशस्वीरित्या तयार झाले.',
+            details: [
+              { label: 'CIF क्र.', value: String(resData.cifNo || ''), mono: true },
+              { label: 'Pigmy A/c', value: String(resData.pigmyAccountNo || 'N/A'), mono: true },
+            ],
+          });
           resetForm(Number(formData.branchID));
           if (isListModalOpen) fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
           fetchPendingAgentRequests();
-          setTimeout(() => legacyCustomerNoInputRef.current?.focus(), 100);
         } else {
           let errorMsg = 'जतन करता आले नाही.';
           try {
@@ -929,17 +949,16 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
           }
         }
 
-        alert(
-          editingId !== null
-            ? "खातेदार माहिती यशस्वीरित्या अपडेट झाली!"
-            : `नवीन खातेदार यशस्वीरित्या सेव्ह झाला!${savedCif ? `\nCIF क्र.: ${savedCif}` : ''}`
-        );
+        const isEditCust = editingId !== null;
+        focusLegacyAfterModalRef.current = true;
+        setSaveSuccessModal({
+          title: isEditCust ? 'खातेदार माहिती अपडेट झाली!' : 'नवीन खातेदार सेव्ह झाला!',
+          subtitle: isEditCust ? 'खातेदार माहिती यशस्वीरित्या अपडेट झाली!' : 'नवीन खातेदार यशस्वीरित्या सेव्ह झाला!',
+          details: !isEditCust && savedCif ? [{ label: 'CIF क्र.', value: String(savedCif), mono: true }] : undefined,
+        });
         resetForm(Number(formData.branchID));
         if (isListModalOpen) fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
         fetchPendingAgentRequests();
-        setTimeout(() => {
-          legacyCustomerNoInputRef.current?.focus();
-        }, 100);
       } else {
         let errorMsg = 'जतन करता आले नाही.';
         try {
@@ -1061,7 +1080,11 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
         invalidateApiCache('/api/customers');
         invalidateApiCache('/api/members');
         invalidateApiCache('/api/shareaccounts');
-        alert(msg);
+        focusLegacyAfterModalRef.current = false;
+        setSaveSuccessModal({
+          title: 'खातेदार डिलीट केला!',
+          subtitle: msg,
+        });
         if (isListModalOpen) {
           await fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
         }
@@ -1283,7 +1306,11 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
       });
       if (res.ok) {
         const data = await res.json();
-        alert(data.message || "CIF कोड यशस्वीरित्या सलग करण्यात आले.");
+        focusLegacyAfterModalRef.current = false;
+        setSaveSuccessModal({
+          title: 'CIF कोड सलग झाले!',
+          subtitle: data.message || 'CIF कोड यशस्वीरित्या सलग करण्यात आले.',
+        });
         if (isListModalOpen) {
           fetchCustomers(directoryPage, directoryPageSize, debouncedSearchQuery);
         }
@@ -3561,6 +3588,11 @@ export default function CustomerMaster({ onNavigate }: { onNavigate?: (tab: stri
           }}
         />
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={handleCloseSaveSuccessModal}
+      />
     </div>
   );
 }

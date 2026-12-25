@@ -4,7 +4,7 @@ import { Calendar, Clock, Plus, Award, RefreshCw, ShieldAlert } from 'lucide-rea
 import SearchableSelect from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
-import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
 interface HearingRecord {
@@ -85,7 +85,7 @@ export default function Sec101HearingDiary({
   const [cases, setCases] = useState<CaseOption[]>([]);
   const [hearings, setHearings] = useState<HearingRecord[]>([]);
   const [upcomingHearings, setUpcomingHearings] = useState<any[]>([]);
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => propBranchId || user?.branchID || 1);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => resolveWriteBranchId(user, propBranchId || globalBranchId));
   const [branches, setBranches] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 

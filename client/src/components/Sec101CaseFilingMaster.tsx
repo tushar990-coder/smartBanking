@@ -5,7 +5,7 @@ import SearchableSelect from './SearchableSelect';
 import BankLedgerSelect from './common/BankLedgerSelect';
 import { useAuth } from '../context/AuthContext';
 import { getBusinessDateStr } from '../utils/businessDateUtils';
-import { isHeadOfficeUser, getEffectiveBranchId } from '../utils/branchAccess';
+import { isHeadOfficeUser, getEffectiveBranchId, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
 
 interface EligibleLoan {
@@ -129,7 +129,7 @@ export default function Sec101CaseFilingMaster({
   const bizDateStr = getBusinessDateStr(user?.businessDate);
 
   const [loans, setLoans] = useState<EligibleLoan[]>([]);
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => propBranchId || user?.branchID || 1);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(() => resolveWriteBranchId(user, propBranchId || globalBranchId));
   const [branches, setBranches] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 

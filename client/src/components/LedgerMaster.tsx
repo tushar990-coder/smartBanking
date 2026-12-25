@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios';
 import * as XLSX from 'xlsx';
 import { safeArray } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { 
   BookOpen, 
   Layers, 
@@ -64,7 +65,7 @@ export default function LedgerMaster() {
 
   const formContainerRef = useRef<HTMLDivElement>(null);
   const ledgerNameInputRef = useRef<HTMLInputElement>(null);
-  const successTimeoutRef = useRef<any>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
 
   const [formData, setFormData] = useState({
     ledgerID: '',
@@ -76,7 +77,6 @@ export default function LedgerMaster() {
     isActive: true
   });
 
-  const [success, setSuccess] = useState<string>('');
   const [error, setError] = useState<string>('');
 
   const LEDGER_API_URL = '/api/Ledgers';
@@ -267,7 +267,6 @@ export default function LedgerMaster() {
       accountType: 'GL',
       isActive: true
     });
-    setSuccess('');
     setError('');
     setTimeout(() => {
       if (ledgerNameInputRef.current) {
@@ -359,7 +358,6 @@ export default function LedgerMaster() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSuccess('');
     setError('');
 
     if (!formData.ledgerName.trim()) {
@@ -437,13 +435,15 @@ export default function LedgerMaster() {
         const msg = editId 
           ? `खाते क्र. ${assignedId} यशस्वीरित्या अद्ययावत (Updated) झाले!` 
           : `नवीन खाते क्र. ${assignedId} यशस्वीरित्या जतन (Saved) झाले!`;
-        setSuccess(msg);
+        setSaveSuccessModal({
+          title: editId ? 'खाते अद्ययावत झाले!' : 'नवीन खाते जतन झाले!',
+          subtitle: msg,
+          badges: [{ label: 'खाते क्र.', value: String(assignedId), tone: 'emerald' }],
+        });
         setError('');
         await fetchLedgers();
         await fetchNextLedgerId();
         resetForm();
-        if (successTimeoutRef.current) clearTimeout(successTimeoutRef.current);
-        successTimeoutRef.current = setTimeout(() => setSuccess(''), 5000);
       } else {
         setError("खाते माहिती जतन करताना त्रुटी आली.");
       }
@@ -458,7 +458,6 @@ export default function LedgerMaster() {
 
   const handleEdit = (ledger: Ledger) => {
     setEditId(ledger.ledgerID);
-    setSuccess('');
     setError('');
     const rawAccType = (ledger.accountType || '').trim();
     const normalizedAccType =
@@ -495,17 +494,18 @@ export default function LedgerMaster() {
 
   const handleDelete = async (id: number) => {
     if (!window.confirm(`तुम्हाला खात्री आहे का की खाते क्र. ${id} डिलीट करायचे आहे?`)) return;
-    setSuccess('');
     setError('');
     try {
       const response = await axios.delete(`${LEDGER_API_URL}/${id}`);
       if (response.status === 200 || response.status === 204) {
-        setSuccess(`खाते क्र. ${id} यशस्वीरित्या डिलीट करण्यात आले!`);
+        setSaveSuccessModal({
+          title: 'खाते डिलीट झाले!',
+          subtitle: `खाते क्र. ${id} यशस्वीरित्या डिलीट करण्यात आले!`,
+          badges: [{ label: 'खाते क्र.', value: String(id), tone: 'slate' }],
+        });
         resetForm();
         await fetchLedgers();
         await fetchGroups();
-        if (successTimeoutRef.current) clearTimeout(successTimeoutRef.current);
-        successTimeoutRef.current = setTimeout(() => setSuccess(''), 4000);
       }
     } catch (err: any) {
       console.error("Error deleting ledger", err);
@@ -854,14 +854,6 @@ const convertMarathiDigits = (val: string): string => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">✕</button>
         </div>
       )}
 
@@ -1548,6 +1540,11 @@ const convertMarathiDigits = (val: string): string => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
 
     </div>
   );

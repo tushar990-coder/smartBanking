@@ -503,6 +503,19 @@ namespace Bhisi.Api.Controllers
                 request.MemberId = member.MemberID;
                 int customerId = cust?.CustomerID ?? (member.CustomerID ?? 0);
 
+                int allotBranchId = member.BranchID > 0 ? member.BranchID : (request.BranchId > 0 ? request.BranchId : 1);
+                DateTime allotDate = request.TransactionDate ?? DateTime.Today;
+                string? allotGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    allotBranchId,
+                    allotDate,
+                    "शेअर्स वाटप");
+                if (allotGuardErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(allotGuardErr);
+                }
+
                 // Update Old ID (LegacyMemberNo) if entered by user
                 if (!string.IsNullOrWhiteSpace(request.LegacyMemberNo))
                 {
@@ -891,6 +904,18 @@ namespace Bhisi.Api.Controllers
 
                 int targetBranch = (member.BranchID > 0) ? member.BranchID : request.BranchId;
                 if (targetBranch == 0) targetBranch = 1;
+
+                DateTime withdrawDate = request.WithdrawalDate ?? DateTime.Today;
+                string? withdrawGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    targetBranch,
+                    withdrawDate,
+                    "शेअर्स परतावा / विड्रॉल");
+                if (withdrawGuardErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(withdrawGuardErr);
+                }
 
                 // Process Payment Mode (Cash, Transfer, Bank)
                 SavingAccountMaster? savingAccount = null;
@@ -3124,6 +3149,18 @@ namespace Bhisi.Api.Controllers
                     return BadRequest("एकाच सभासदाच्या नावावर शेअर हस्तांतरण करता येत नाही. कृपया वेगळा सभासद निवडा.");
                 }
 
+                DateTime transferDate = request.TransferDate ?? DateTime.Today;
+                string? transferGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                    _context,
+                    new[] { fromMember.BranchID, toMember.BranchID },
+                    transferDate,
+                    "शेअर्स हस्तांतरण");
+                if (transferGuardErr != null)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(transferGuardErr);
+                }
+
                 int fromResolvedCustId = fromCust?.CustomerID ?? (fromMember.CustomerID ?? 0);
                 int toResolvedCustId = toCust?.CustomerID ?? (toMember.CustomerID ?? 0);
 
@@ -3509,6 +3546,18 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("फक्त शेअर हस्तांतरण नोंदीच रद्द करता येतात.");
             }
 
+            int cancelTransferBranchId = preCheckTxn.Voucher?.BranchID ?? User.GetOperatingBranchId();
+            DateTime cancelTransferDate = preCheckTxn.Voucher?.VoucherDate ?? preCheckTxn.TransactionDate;
+            string? cancelTransferGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                cancelTransferBranchId > 0 ? cancelTransferBranchId : 1,
+                cancelTransferDate,
+                "शेअर्स व्यवहार रद्द करणे");
+            if (cancelTransferGuardErr != null)
+            {
+                return BadRequest(new { message = cancelTransferGuardErr });
+            }
+
             if (preCheckTxn.VoucherId.HasValue && preCheckTxn.VoucherId.Value > 0)
             {
                 if (preCheckTxn.Voucher != null && preCheckTxn.Voucher.Status == "Approved")
@@ -3846,6 +3895,18 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("फक्त शेअर वाटप (Allotment) नोंदीच या पर्यायातून रद्द करता येतात.");
             }
 
+            int cancelAllotBranchId = preCheckAllot.Voucher?.BranchID ?? User.GetOperatingBranchId();
+            DateTime cancelAllotDate = preCheckAllot.Voucher?.VoucherDate ?? preCheckAllot.TransactionDate;
+            string? cancelAllotGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                _context,
+                cancelAllotBranchId > 0 ? cancelAllotBranchId : 1,
+                cancelAllotDate,
+                "शेअर्स व्यवहार रद्द करणे");
+            if (cancelAllotGuardErr != null)
+            {
+                return BadRequest(new { message = cancelAllotGuardErr });
+            }
+
             if (preCheckAllot.VoucherId.HasValue && preCheckAllot.VoucherId.Value > 0)
             {
                 if (preCheckAllot.Voucher != null && preCheckAllot.Voucher.Status == "Approved")
@@ -4037,6 +4098,26 @@ namespace Bhisi.Api.Controllers
                     .FirstOrDefaultAsync(t => t.TransactionId == transactionId);
 
                 if (txn == null) return NotFound("शेअर व्यवहार नोंद सापडली नाही.");
+
+                int updateTxnBranchId = txn.Voucher?.BranchID ?? User.GetOperatingBranchId();
+                int effUpdateBranchId = updateTxnBranchId > 0 ? updateTxnBranchId : 1;
+                string? updateTxnGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                    _context,
+                    effUpdateBranchId,
+                    txn.TransactionDate,
+                    "शेअर्स व्यवहार अद्ययावत करणे");
+                if (updateTxnGuardErr == null && request.TransactionDate.HasValue && request.TransactionDate.Value.Date != txn.TransactionDate.Date)
+                {
+                    updateTxnGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchDateAsync(
+                        _context,
+                        effUpdateBranchId,
+                        request.TransactionDate.Value,
+                        "शेअर्स व्यवहार अद्ययावत करणे");
+                }
+                if (updateTxnGuardErr != null)
+                {
+                    return BadRequest(new { message = updateTxnGuardErr });
+                }
 
                 if (request.TransactionDate.HasValue)
                 {

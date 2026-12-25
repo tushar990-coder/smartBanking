@@ -15,6 +15,7 @@ import {
   LayoutDashboard
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 const fmt = (n: number) => '₹ ' + (Number(n) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -45,7 +46,7 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
   });
 
   const [filterDate, setFilterDate] = useState<string>(activeBusinessDate);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Sync with global auth branch & business date
@@ -143,7 +144,6 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSuccessMsg(null);
     setErrorMsg(null);
 
     const amt = parseFloat(formData.amount);
@@ -172,7 +172,12 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
         createdBy: user?.username || 'System'
       });
 
-      setSuccessMsg(`₹ ${amt.toLocaleString('en-IN')} ची रोख रक्कम यशस्वीरित्या हस्तांतरित झाली!`);
+      setSaveSuccessModal({
+        title: 'रोख रक्कम हस्तांतरित झाली!',
+        subtitle: `₹ ${amt.toLocaleString('en-IN')} ची रोख रक्कम यशस्वीरित्या हस्तांतरित झाली!`,
+        amountLabel: 'हस्तांतरित रक्कम',
+        amountValue: `₹${amt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+      });
       setFormData(prev => ({ ...prev, amount: '', remarks: '' }));
       await loadData();
     } catch (err: any) {
@@ -266,12 +271,6 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
         <div className="p-4 bg-slate-50/50 flex-1 space-y-4">
           
           {/* Messages */}
-          {successMsg && (
-            <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm text-xs font-bold flex items-center gap-2 animate-fadeIn">
-              <CheckCircle2 size={16} />
-              <span>{successMsg}</span>
-            </div>
-          )}
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-300 text-rose-800 rounded-sm text-xs font-bold flex items-center gap-2 animate-fadeIn">
               <AlertCircle size={16} />
@@ -535,6 +534,11 @@ export default function CashAllocation({ onNavigate, initialToCashierId }: CashA
           </div>
         </div>
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 }

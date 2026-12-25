@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,8 @@ namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class SavingAccountClosingsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -24,14 +27,20 @@ namespace Bhisi.Api.Controllers
 
         // GET: api/SavingAccountClosings
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetSavingAccountClosings()
+        public async Task<ActionResult<IEnumerable<object>>> GetSavingAccountClosings([FromQuery] int? branchId = null)
         {
             var sessionCutoffEnd = User.ResolveSessionCutoffEnd(Request);
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var closingsQ = _context.SavingAccountClosings
                 .AsNoTracking()
                 .Include(c => c.SavingAccount)
                     .ThenInclude(a => a!.Customer)
                 .AsQueryable();
+
+            if (effBranch.HasValue && effBranch.Value > 0)
+            {
+                closingsQ = closingsQ.Where(c => c.SavingAccount != null && c.SavingAccount.BranchID == effBranch.Value);
+            }
 
             if (sessionCutoffEnd.HasValue)
             {
@@ -137,6 +146,23 @@ namespace Bhisi.Api.Controllers
                 }
             }
 
+            int homeBranchId = account.BranchID > 0 ? account.BranchID : 1;
+            int payoutBranchId = (isTransferMode && targetSavingAccount != null)
+                ? (targetSavingAccount.BranchID > 0 ? targetSavingAccount.BranchID : homeBranchId)
+                : (isHO && request.OperatingBranchID.HasValue && request.OperatingBranchID.Value > 0
+                    ? request.OperatingBranchID.Value
+                    : homeBranchId);
+
+            string? closingGuardErr = await Helpers.TransactionDateGuardHelper.ValidateOpenBranchesDateAsync(
+                _context,
+                new[] { homeBranchId, payoutBranchId },
+                request.ClosureDate,
+                "बचत खाते बंद करणे");
+            if (closingGuardErr != null)
+            {
+                return BadRequest(closingGuardErr);
+            }
+
             using var dbTransaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -155,7 +181,7 @@ namespace Bhisi.Api.Controllers
                 {
                     if (isCashMode)
                     {
-                        payoutLedgerID = await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, account.BranchID, "SAVINGS");
+                        payoutLedgerID = await Helpers.CashLedgerHelper.GetCashLedgerIdAsync(_context, payoutBranchId, "SAVINGS");
                     }
                     else if (isBankMode)
                     {
@@ -210,16 +236,14 @@ namespace Bhisi.Api.Controllers
                     }
                 }
 
-                // 2. Generate Double-Entry Closing Voucher if grossBalance > 0
+                // 2. Generate Double-Entry Closing Voucher (bidirectional IBT pair when cross-branch)
                 string? voucherNo = null;
                 if (grossBalance > 0)
                 {
-                    var branch = await _context.Branches.FindAsync(account.BranchID);
+                    var branch = await _context.Branches.FindAsync(homeBranchId);
                     string branchCode = branch?.BranchCode ?? "01";
                     var todayStr = DateTime.Now.ToString("yyyyMMdd");
-                    var lastVoucher = await _context.Vouchers.OrderByDescending(v => v.VoucherID).FirstOrDefaultAsync();
-                    int nextSeq = (lastVoucher?.VoucherID ?? 0) + 1;
-                    voucherNo = $"VCH-SAV-CLS-{branchCode}-{todayStr}-{nextSeq:D4}";
+                    bool isCrossBranchClosing = netPayable > 0 && payoutBranchId != homeBranchId;
 
                     var customer = account.CustomerID > 0 ? await _context.Customers.FindAsync(account.CustomerID) : null;
                     string customerName = customer != null
@@ -230,53 +254,159 @@ namespace Bhisi.Api.Controllers
                         ? $" | वर्ग बचत खाते: {targetSavingAccount.AccountNo}"
                         : "";
 
-                    var voucher = new Voucher
+                    if (!isCrossBranchClosing)
                     {
-                        BranchID = account.BranchID,
-                        VoucherNo = voucherNo,
-                        VoucherDate = request.ClosureDate,
-                        VoucherType = isTransferMode ? "Journal" : "Payment",
-                        TotalAmount = grossBalance,
-                        Narration = $"बचत खाते बंद करणे (अंतिम हिशोब) - खाते क्र. {account.AccountNo} ({customerName}) | एकूण: ₹{grossBalance:N2}, आकार: ₹{request.ClosingCharges:N2}, दिलेली रक्कम: ₹{netPayable:N2}{transferNote}{(!string.IsNullOrWhiteSpace(request.CheckNo) ? $" | चेक/UTR: {request.CheckNo.Trim()}" : "")}",
-                        CreatedBy = request.CreatedBy,
-                        VoucherDetails = new List<VoucherDetail>()
-                    };
+                        var lastVoucher = await _context.Vouchers.OrderByDescending(v => v.VoucherID).FirstOrDefaultAsync();
+                        int nextSeq = (lastVoucher?.VoucherID ?? 0) + 1;
+                        voucherNo = $"VCH-SAV-CLS-{branchCode}-{todayStr}-{nextSeq:D4}";
 
-                    // Dr: Saving Liability Ledger = grossBalance (Reduces saving liability)
-                    voucher.VoucherDetails.Add(new VoucherDetail
-                    {
-                        LedgerID = savingControlLedgerID,
-                        DrCr = "Dr",
-                        Amount = grossBalance,
-                        CustomerID = account.CustomerID
-                    });
+                        var voucher = new Voucher
+                        {
+                            BranchID = homeBranchId,
+                            VoucherNo = voucherNo,
+                            VoucherDate = request.ClosureDate,
+                            VoucherType = isTransferMode ? "Journal" : "Payment",
+                            TotalAmount = grossBalance,
+                            Narration = $"बचत खाते बंद करणे (अंतिम हिशोब) - खाते क्र. {account.AccountNo} ({customerName}) | एकूण: ₹{grossBalance:N2}, आकार: ₹{request.ClosingCharges:N2}, दिलेली रक्कम: ₹{netPayable:N2}{transferNote}{(!string.IsNullOrWhiteSpace(request.CheckNo) ? $" | चेक/UTR: {request.CheckNo.Trim()}" : "")}",
+                            CreatedBy = request.CreatedBy,
+                            VoucherDetails = new List<VoucherDetail>()
+                        };
 
-                    // Cr: Cash / Bank / Target Saving Liability Ledger = netPayable
-                    if (netPayable > 0)
-                    {
+                        // Dr: Saving Liability Ledger = grossBalance (Reduces saving liability)
                         voucher.VoucherDetails.Add(new VoucherDetail
                         {
-                            LedgerID = payoutLedgerID,
-                            DrCr = "Cr",
-                            Amount = netPayable,
-                            CustomerID = isTransferMode && targetSavingAccount != null ? targetSavingAccount.CustomerID : account.CustomerID
-                        });
-                    }
-
-                    // Cr: Closing Charges Income Ledger = ClosingCharges
-                    if (request.ClosingCharges > 0)
-                    {
-                        voucher.VoucherDetails.Add(new VoucherDetail
-                        {
-                            LedgerID = closingChargesLedgerID,
-                            DrCr = "Cr",
-                            Amount = request.ClosingCharges,
+                            LedgerID = savingControlLedgerID,
+                            DrCr = "Dr",
+                            Amount = grossBalance,
                             CustomerID = account.CustomerID
                         });
-                    }
 
-                    _context.Vouchers.Add(voucher);
-                    await _context.SaveChangesAsync();
+                        // Cr: Cash / Bank / Target Saving Liability Ledger = netPayable
+                        if (netPayable > 0)
+                        {
+                            voucher.VoucherDetails.Add(new VoucherDetail
+                            {
+                                LedgerID = payoutLedgerID,
+                                DrCr = "Cr",
+                                Amount = netPayable,
+                                CustomerID = isTransferMode && targetSavingAccount != null ? targetSavingAccount.CustomerID : account.CustomerID
+                            });
+                        }
+
+                        // Cr: Closing Charges Income Ledger = ClosingCharges
+                        if (request.ClosingCharges > 0)
+                        {
+                            voucher.VoucherDetails.Add(new VoucherDetail
+                            {
+                                LedgerID = closingChargesLedgerID,
+                                DrCr = "Cr",
+                                Amount = request.ClosingCharges,
+                                CustomerID = account.CustomerID
+                            });
+                        }
+
+                        _context.Vouchers.Add(voucher);
+                        await _context.SaveChangesAsync();
+                    }
+                    else
+                    {
+                        var (homeIbtLedgerId, payoutIbtLedgerId) = await Helpers.IbtLedgerHelper.GetDirectionalPairIbtLedgerIdsAsync(
+                            _context,
+                            homeBranchId,
+                            payoutBranchId);
+
+                        var payoutBranch = await _context.Branches.FindAsync(payoutBranchId);
+                        string payoutBranchCode = payoutBranch?.BranchCode ?? payoutBranchId.ToString("D2");
+
+                        string homeVoucherNo = await Helpers.VoucherNumberHelper.NextVoucherNoAsync(_context, $"VCH-SAV-CLS-{branchCode}-{todayStr}-", 4);
+                        var homeVoucher = new Voucher
+                        {
+                            BranchID = homeBranchId,
+                            VoucherNo = homeVoucherNo,
+                            VoucherDate = request.ClosureDate,
+                            VoucherType = "Journal",
+                            TotalAmount = grossBalance,
+                            IsIbtVoucher = true,
+                            TargetBranchID = payoutBranchId,
+                            Narration = $"[IBT] बचत खाते बंद करणे (मूळ शाखा) - खाते क्र. {account.AccountNo} ({customerName}) | एकूण: ₹{grossBalance:N2}, आकार: ₹{request.ClosingCharges:N2}, शाखा #{payoutBranchId} तडजोड: ₹{netPayable:N2}{transferNote}",
+                            CreatedBy = request.CreatedBy,
+                            VoucherDetails = new List<VoucherDetail>
+                            {
+                                new VoucherDetail
+                                {
+                                    LedgerID = savingControlLedgerID,
+                                    DrCr = "Dr",
+                                    Amount = grossBalance,
+                                    CustomerID = account.CustomerID
+                                },
+                                new VoucherDetail
+                                {
+                                    LedgerID = homeIbtLedgerId,
+                                    DrCr = "Cr",
+                                    Amount = netPayable,
+                                    CustomerID = account.CustomerID
+                                }
+                            }
+                        };
+
+                        if (request.ClosingCharges > 0)
+                        {
+                            homeVoucher.VoucherDetails.Add(new VoucherDetail
+                            {
+                                LedgerID = closingChargesLedgerID,
+                                DrCr = "Cr",
+                                Amount = request.ClosingCharges,
+                                CustomerID = account.CustomerID
+                            });
+                        }
+
+                        Helpers.VoucherBalanceHelper.EnsureBalanced(homeVoucher);
+                        _context.Vouchers.Add(homeVoucher);
+                        await _context.SaveChangesAsync();
+
+                        string payoutVoucherNo = await Helpers.VoucherNumberHelper.NextVoucherNoAsync(_context, $"VCH-SAV-CLS-IBT-{payoutBranchCode}-{todayStr}-", 4);
+                        int? payoutCustId = isTransferMode && targetSavingAccount != null ? targetSavingAccount.CustomerID : account.CustomerID;
+                        var payoutVoucher = new Voucher
+                        {
+                            BranchID = payoutBranchId,
+                            VoucherNo = payoutVoucherNo,
+                            VoucherDate = request.ClosureDate,
+                            VoucherType = isTransferMode ? "Journal" : "Payment",
+                            TotalAmount = netPayable,
+                            IsIbtVoucher = true,
+                            TargetBranchID = homeBranchId,
+                            RelatedVoucherID = homeVoucher.VoucherID,
+                            Narration = $"[IBT] बचत खाते बंद परतावा/वर्ग (काऊंटर शाखा) - बंद खाते क्र. {account.AccountNo} ({customerName}){transferNote}{(!string.IsNullOrWhiteSpace(request.CheckNo) ? $" | चेक/UTR: {request.CheckNo.Trim()}" : "")}",
+                            CreatedBy = request.CreatedBy,
+                            VoucherDetails = new List<VoucherDetail>
+                            {
+                                new VoucherDetail
+                                {
+                                    LedgerID = payoutIbtLedgerId,
+                                    DrCr = "Dr",
+                                    Amount = netPayable,
+                                    CustomerID = payoutCustId
+                                },
+                                new VoucherDetail
+                                {
+                                    LedgerID = payoutLedgerID,
+                                    DrCr = "Cr",
+                                    Amount = netPayable,
+                                    CustomerID = payoutCustId
+                                }
+                            }
+                        };
+
+                        Helpers.VoucherBalanceHelper.EnsureBalanced(payoutVoucher);
+                        _context.Vouchers.Add(payoutVoucher);
+                        await _context.SaveChangesAsync();
+
+                        homeVoucher.RelatedVoucherID = payoutVoucher.VoucherID;
+                        _context.Entry(homeVoucher).State = EntityState.Modified;
+                        await _context.SaveChangesAsync();
+
+                        voucherNo = homeVoucher.VoucherNo;
+                    }
                 }
 
                 // 3. Post Charges Transaction if any
@@ -407,6 +537,7 @@ namespace Bhisi.Api.Controllers
             {
                 return NotFound(new { message = "व्हाउचर सापडले नाही (Voucher not found)." });
             }
+            if (!User.CanAccessBranch(voucher.BranchID)) return Forbid();
 
             SavingAccountClosing? closing = null;
             if (!string.IsNullOrEmpty(voucher.VoucherNo))
@@ -508,6 +639,7 @@ namespace Bhisi.Api.Controllers
         public int? BankLedgerID { get; set; }
         public int? TargetSavingAccountID { get; set; }
         public string? CheckNo { get; set; }
+        public int? OperatingBranchID { get; set; }
         public int CreatedBy { get; set; } = 1;
     }
 }

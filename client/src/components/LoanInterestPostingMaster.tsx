@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Building2,
   Calculator,
-  CheckCircle2,
   RefreshCw,
   RotateCcw,
   Save,
@@ -17,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Branch {
   branchID: number;
@@ -136,8 +136,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
   const [postingLoading, setPostingLoading] = useState<boolean>(false);
   const [postingAccountId, setPostingAccountId] = useState<number | null>(null);
   const [error, setError] = useState<string>('');
-  const [success, setSuccess] = useState<string>('');
-  const [lastVoucherId, setLastVoucherId] = useState<number>(0);
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
 
   useEffect(() => {
@@ -183,8 +182,6 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
 
   const handlePreview = async () => {
     setError('');
-    setSuccess('');
-    setLastVoucherId(0);
     setLoading(true);
     try {
       const payload = {
@@ -343,7 +340,6 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
     }
 
     setError('');
-    setSuccess('');
     setPostingAccountId(item.loanAccountID);
     try {
       const payload = {
@@ -363,9 +359,20 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
         ],
       };
       const res = await axios.post('/api/LoanAccounts/PostInterestBatch', payload);
-      const vNoMsg = res.data.voucherNo ? ` (व्हाऊचर क्र: ${res.data.voucherNo})` : '';
-      setSuccess((res.data.message || 'एकल व्याज आकारणी यशस्वीरित्या पोस्ट झाली!') + vNoMsg);
-      setLastVoucherId(Number(res.data.voucherID || res.data.voucherId || 0));
+      const voucherNo = String(res.data.voucherNo || '');
+      const totalPosted = round2(reg + penal);
+      setSaveSuccessModal({
+        title: 'एकल व्याज आकारणी पोस्ट झाली!',
+        subtitle: res.data.message || 'एकल व्याज आकारणी यशस्वीरित्या पोस्ट झाली!',
+        badges: voucherNo ? [{ label: 'व्हाउचर', value: voucherNo, tone: 'emerald' }] : undefined,
+        details: [
+          { label: 'खाते क्र.', value: String(item.loanAccountNo || item.loanAccountID), mono: true },
+        ],
+        amountLabel: 'पोस्ट केलेले व्याज',
+        amountValue: `₹${totalPosted.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        secondaryAmountLabel: penal > 0 ? 'दंड व्याज' : undefined,
+        secondaryAmountValue: penal > 0 ? `₹${penal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
 
       setDraftInputs((prev) => {
         const next = { ...prev };
@@ -424,7 +431,6 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
     }
 
     setError('');
-    setSuccess('');
     setPostingLoading(true);
     try {
       const payload = {
@@ -441,9 +447,20 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
         })),
       };
       const res = await axios.post('/api/LoanAccounts/PostInterestBatch', payload);
-      const vNoMsg = res.data.voucherNo ? ` (व्हाऊचर क्र: ${res.data.voucherNo})` : '';
-      setSuccess((res.data.message || 'व्याज आकारणी यशस्वीरित्या पोस्ट झाली!') + vNoMsg);
-      setLastVoucherId(Number(res.data.voucherID || res.data.voucherId || 0));
+      const voucherNo = String(res.data.voucherNo || '');
+      const postedCount = previewItems.length;
+      const postedRegular = totalCalculatedInterest;
+      const postedPenal = totalPenalInterest;
+      setSaveSuccessModal({
+        title: 'व्याज आकारणी पोस्ट झाली!',
+        subtitle: res.data.message || 'व्याज आकारणी यशस्वीरित्या पोस्ट झाली!',
+        badges: voucherNo ? [{ label: 'व्हाउचर', value: voucherNo, tone: 'emerald' }] : undefined,
+        details: [{ label: 'एकूण खाती', value: `${postedCount} खाती` }],
+        amountLabel: 'एकूण व्याज',
+        amountValue: `₹${postedRegular.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        secondaryAmountLabel: postedPenal > 0 ? 'दंड व्याज' : undefined,
+        secondaryAmountValue: postedPenal > 0 ? `₹${postedPenal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+      });
       setPreviewItems([]);
       setDraftInputs({});
     } catch (err: any) {
@@ -464,7 +481,7 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
     if (base.length > 0) return base;
     return [
       {
-        branchID: branchID || Number(user?.branchID || 1),
+        branchID: resolveWriteBranchId(user, branchID || globalBranchId),
         branchName: user?.branchName || 'मुख्य शाखा',
       },
     ];
@@ -812,34 +829,6 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
           >
             <X className="w-3.5 h-3.5" />
           </button>
-        </div>
-      )}
-
-      {/* Slim Success Banner */}
-      {success && (
-        <div className="bg-emerald-50 border border-emerald-300 text-emerald-950 px-2.5 py-1.5 rounded-sm flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-          <div className="flex items-center gap-1.5 font-bold">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span>{success}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            {onNavigate && lastVoucherId > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigate('voucher-posting', { voucherId: lastVoucherId })}
-                className="h-6 px-2.5 bg-primary hover:opacity-90 text-white font-bold text-[11px] rounded-sm cursor-pointer"
-              >
-                व्हाउचर पासिंग उघडा
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setSuccess('')}
-              className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
         </div>
       )}
 
@@ -1215,6 +1204,11 @@ const LoanInterestPostingMaster: React.FC<LoanInterestPostingMasterProps> = ({ o
           </div>
         )}
       </div>
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

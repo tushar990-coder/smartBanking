@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AssetAllocationsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -24,6 +28,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<AssetAllocation>>> GetAssetAllocations([FromQuery] int? assetId, [FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.AssetAllocations
                                 .Include(a => a.Asset)
                                 .Include(a => a.AllocatedBranch)
@@ -32,9 +37,9 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(a => a.AssetID == assetId.Value);
             }
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(a => a.AllocatedBranchID == branchId.Value || a.BranchID == branchId.Value);
+                query = query.Where(a => a.AllocatedBranchID == effBranch.Value || a.BranchID == effBranch.Value);
             }
             return await query.OrderByDescending(a => a.AllocationDate).ToListAsync();
         }
@@ -47,6 +52,13 @@ namespace Bhisi.Api.Controllers
             if (asset == null)
             {
                 return BadRequest("मालमत्ता सापडली नाही. (Asset not found.)");
+            }
+            if (!User.CanAccessBranch(asset.BranchID)) return Forbid();
+            if (!User.IsHeadOfficeAdmin())
+            {
+                int opBranch = User.GetOperatingBranchId();
+                allocation.AllocatedBranchID = opBranch;
+                allocation.BranchID = opBranch;
             }
 
             using var transaction = await _context.Database.BeginTransactionAsync();

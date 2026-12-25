@@ -12,6 +12,8 @@ namespace Bhisi.Api.Models
 
         public int? UserID { get; set; }
 
+        public int? BranchID { get; set; }
+
         [StringLength(100)]
         public string Username { get; set; } = string.Empty;
 

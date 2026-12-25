@@ -20,6 +20,7 @@ import VoucherPrint from './VoucherPrint';
 import { useAuth } from '../context/AuthContext';
 import { getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface AccrualPreviewRow {
   investmentAccountID: number;
@@ -69,7 +70,7 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [activeTab, setActiveTab] = useState<'accrual' | 'receipt'>('accrual');
   const [receiptType, setReceiptType] = useState<'DepositInterest' | 'ShareDividend'>('DepositInterest');
   const [searchTerm, setSearchTerm] = useState('');
@@ -194,12 +195,11 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
   const handleCalculatePreview = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
     setLoadingPreview(true);
     setPreviewRows([]);
 
     try {
-      const effectiveBranch = isHOUser ? accrualForm.branchID : (user?.branchID || 1);
+      const effectiveBranch = isHOUser ? accrualForm.branchID : resolveWriteBranchId(user, globalBranchId);
       const res = await axios.post(`${API_URL}/InvestmentAccounts/CalculateAccrualPreview`, {
         branchID: effectiveBranch,
         accrualDate: accrualForm.accrualDate,
@@ -262,10 +262,9 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
     }
 
     setError('');
-    setSuccess('');
     setSaving(true);
     try {
-      const effectiveBranch = isHOUser ? accrualForm.branchID : (user?.branchID || 1);
+      const effectiveBranch = isHOUser ? accrualForm.branchID : resolveWriteBranchId(user, globalBranchId);
       const response = await axios.post(`${API_URL}/InvestmentAccounts/PostSelectedAccrual`, {
         branchID: effectiveBranch,
         accrualDate: accrualForm.accrualDate,
@@ -277,9 +276,14 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
           fromDate: s.fromDate
         }))
       });
-      setSuccess(
-        `${response.data.message} (एकूण प्रक्रिया खाती: ${response.data.accountsProcessed}, एकूण संचित व्याज: ₹${formatCurrency(response.data.totalInterest)})`
-      );
+      const totalPostedInt = Number(response.data?.totalInterest || 0);
+      setSaveSuccessModal({
+        title: 'व्याज तरतूद पोस्ट झाली!',
+        subtitle: response.data?.message || 'व्याज तरतूद यशस्वीरीत्या पोस्ट झाली!',
+        details: [{ label: 'प्रक्रिया खाती', value: `${response.data?.accountsProcessed ?? 0} खाती` }],
+        amountLabel: 'एकूण संचित व्याज',
+        amountValue: `₹${formatCurrency(totalPostedInt)}`,
+      });
       setPreviewRows([]);
       await fetchAllData(selectedBranchFilter);
     } catch (err: any) {
@@ -315,7 +319,6 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
   const handleReceiptPosting = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!receiptForm.investmentAccountID || Number(receiptForm.investmentAccountID) === 0) {
       setError('कृपया गुंतवणूक खाते निवडा.');
@@ -357,7 +360,16 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
         referenceNo: receiptForm.referenceNo?.trim() || null,
         remarks: receiptForm.remarks?.trim() || (receiptType === 'ShareDividend' ? 'शेअर्स वार्षिक लाभांश प्राप्ती' : 'मुदत ठेव व्याज प्राप्ती')
       });
-      setSuccess(response.data.message || 'उत्पन्न प्राप्ती यशस्वीरीत्या नोंदवली!');
+      const postedGross = Number(receiptForm.grossAmount || 0);
+      const postedNet = Number(netReceiptAmount || 0);
+      setSaveSuccessModal({
+        title: 'उत्पन्न प्राप्ती नोंदवली!',
+        subtitle: response.data?.message || 'उत्पन्न प्राप्ती यशस्वीरीत्या नोंदवली!',
+        amountLabel: postedNet > 0 ? 'निव्वळ प्राप्ती' : undefined,
+        amountValue: postedNet > 0 ? `₹${formatCurrency(postedNet)}` : undefined,
+        secondaryAmountLabel: postedGross > postedNet ? 'एकूण रक्कम' : undefined,
+        secondaryAmountValue: postedGross > postedNet ? `₹${formatCurrency(postedGross)}` : undefined,
+      });
       setReceiptForm({
         investmentAccountID: 0,
         receiptDate: getActiveBizDate(),
@@ -604,16 +616,6 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
           <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span className="flex-1">{error}</span>
           <button type="button" onClick={() => setError('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">
-            ×
-          </button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-3 p-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-sm flex items-center gap-2 text-xs font-bold shadow-2xs">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="flex-1">{success}</span>
-          <button type="button" onClick={() => setSuccess('')} className="font-bold text-gray-400 hover:text-gray-600 text-sm cursor-pointer">
             ×
           </button>
         </div>
@@ -1293,6 +1295,11 @@ const InvestmentInterestAccrualPosting: React.FC = () => {
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

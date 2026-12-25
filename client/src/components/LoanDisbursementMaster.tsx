@@ -18,6 +18,7 @@ import { getCachedMasterData, setCachedMasterData } from '../utils/apiCache';
 import { useAuth } from '../context/AuthContext';
 import { isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
 import CbsDateInput from './common/CbsDateInput';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 
 interface Member {
     memberID: number;
@@ -262,6 +263,14 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
     const [isSaving, setIsSaving] = useState(false);
     const [editingId, setEditingId] = useState<number | null>(null);
     const [successMessage, setSuccessMessage] = useState(initialSuccessMessage || '');
+    const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
+    const pendingAfterDisburseModalRef = useRef<(() => void) | null>(null);
+    const handleCloseSaveSuccessModal = () => {
+        const nextAction = pendingAfterDisburseModalRef.current;
+        pendingAfterDisburseModalRef.current = null;
+        setSaveSuccessModal(null);
+        if (nextAction) nextAction();
+    };
 
     useEffect(() => {
         if (initialSuccessMessage) {
@@ -1599,7 +1608,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
             }
 
             let sMsg = '';
-            let shouldAlertPending = false;
+            let modalTitle = '';
+            let savedVoucherNo = '';
+            let savedVoucherStatus = '';
+            const savedDisburseAmt = Number(formData.disbursementAmount || 0);
+            const savedNetPaidAmt = Number(formData.netAmountPaid || 0);
             let savedGoldInfo: {
                 loanAccountID?: number;
                 loanAccountNo?: string;
@@ -1609,12 +1622,15 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
 
             if (editingId) {
                 await axios.put(`/api/LoanDisbursements/${editingId}`, payload);
+                modalTitle = 'कर्ज वाटप अद्यतनित झाले!';
                 sMsg = `कर्ज वाटप #${editingId} यशस्वीरीत्या अद्यतनित (Updated) झाले!`;
                 setLastDisbursedGoldLoan(null);
             } else {
                 const res = await axios.post('/api/LoanDisbursements', payload);
-                const vNo = res.data?.voucherNo ? ` (${res.data.voucherNo})` : '';
+                savedVoucherNo = String(res.data?.voucherNo || '');
+                const vNo = savedVoucherNo ? ` (${savedVoucherNo})` : '';
                 const vStatus = res.data?.voucherStatus || '';
+                savedVoucherStatus = String(vStatus || '');
                 const netPaidFormatted = (formData.netAmountPaid || 0).toLocaleString('en-IN');
 
                 if (res.data?.isGoldLoan && res.data?.loanAccountID) {
@@ -1634,11 +1650,12 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 }
 
                 if (vStatus === 'Pending') {
-                    shouldAlertPending = true;
+                    modalTitle = 'कर्ज वाटप नोंद जतन झाली!';
                     sMsg = formData.paymentMode === 'Saving Transfer'
                         ? `कर्ज वाटप नोंद जतन झाली! व्हाउचर${vNo} सध्या 'प्रलंबित (Pending)' आहे. चेकरकडून व्हाउचर पासिंग (Voucher Passing) झाल्यावरच निवडलेल्या बचत खात्यात ₹${netPaidFormatted} जमा दिसतील.`
                         : `कर्ज वाटप नोंद जतन झाली! व्हाउचर${vNo} मंजुरीसाठी 'प्रलंबित (Pending)' यादीत पाठवले आहे.`;
                 } else {
+                    modalTitle = 'कर्ज वाटप पूर्ण झाले!';
                     sMsg = `नवीन कर्ज वाटप यशस्वीरीत्या पूर्ण व ऑटो-पास झाले! व्हाउचर${vNo} तयार झाले.`;
                 }
             }
@@ -1649,11 +1666,23 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                 fetchPendingTrancheAccounts(effectiveBranchId || selectedBranchId, true);
             }
             handleResetForm();
-            setSuccessMessage(sMsg);
-            if (shouldAlertPending) {
-                alert(sMsg);
+            const badges: OpeningBalanceSuccessModalData['badges'] = [];
+            if (savedVoucherNo) {
+                badges.push({ label: 'व्हाउचर', value: savedVoucherNo, tone: 'emerald' });
             }
-            if (onSaveSuccess) onSaveSuccess(savedGoldInfo);
+            if (savedVoucherStatus === 'Pending') {
+                badges.push({ value: 'प्रलंबित (Pending)', tone: 'amber' });
+            }
+            pendingAfterDisburseModalRef.current = onSaveSuccess ? () => onSaveSuccess(savedGoldInfo) : null;
+            setSaveSuccessModal({
+                title: modalTitle,
+                subtitle: sMsg,
+                badges: badges.length > 0 ? badges : undefined,
+                amountLabel: savedDisburseAmt > 0 ? 'वितरण रक्कम' : undefined,
+                amountValue: savedDisburseAmt > 0 ? `₹${savedDisburseAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+                secondaryAmountLabel: savedNetPaidAmt > 0 && savedNetPaidAmt !== savedDisburseAmt ? 'निव्वळ देय' : undefined,
+                secondaryAmountValue: savedNetPaidAmt > 0 && savedNetPaidAmt !== savedDisburseAmt ? `₹${savedNetPaidAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : undefined,
+            });
         } catch (err: any) {
             console.error(err);
             const validationErrorsObj = err.response?.data?.errors;
@@ -3405,6 +3434,11 @@ const LoanDisbursementMaster: React.FC<Props> = ({ draftApplication, editingDisb
                     </div>
                 </div>
             )}
+
+            <OpeningBalanceSaveSuccessModal
+                data={saveSuccessModal}
+                onClose={handleCloseSaveSuccessModal}
+            />
         </div>
     );
 };

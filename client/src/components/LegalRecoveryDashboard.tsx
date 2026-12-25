@@ -53,7 +53,7 @@ export default function LegalRecoveryDashboard({ initialSubTab = 'overview' }: L
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [selectedBranchId, setSelectedBranchId] = useState<number | 'all'>(() => {
     const eff = getEffectiveBranchId(user, globalBranchId);
-    return eff ?? (user?.branchID || 1);
+    return eff ?? resolveWriteBranchId(user, globalBranchId);
   });
   const [branches, setBranches] = useState<any[]>([]);
   const [activeSubTab, setActiveSubTab] = useState<LegalSubTab>(initialSubTab);

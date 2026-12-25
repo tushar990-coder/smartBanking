@@ -23,6 +23,7 @@ import {
 import SearchableSelect from './SearchableSelect';
 import { filterBankAccountLedgers, buildBankLedgerOptions } from '../utils/bankLedgerUtils';
 import { getCachedMasterData } from '../utils/apiCache';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import CbsDateInput from './common/CbsDateInput';
 
 interface SavingAccount {
@@ -200,6 +201,7 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showOrphansOnly, setShowOrphansOnly] = useState(false);
   const [showTxnModal, setShowTxnModal] = useState(false);
@@ -704,13 +706,27 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
 
       const response = await axios.post(`${API_URL}/SavingTransactions`, payload);
 
-      const newBal =
-        response.data?.currentBalance !== undefined
-          ? ` | चालू शिल्लक: ₹${Number(response.data.currentBalance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
-          : '';
-      const voucherInfo = response.data?.voucherNo ? ` [व्हाउचर क्र.: ${response.data.voucherNo}]` : '';
+      const savedAmt = parseFloat(formData.amount) || 0;
+      const matchedAcc = accounts.find((acc) => acc.savingAccountID === formData.savingAccountID);
+      const txnLabel = formData.transactionType === 'Deposit' ? 'बचत जमा' : 'बचत नावे';
+      const newBalVal = response.data?.currentBalance !== undefined ? Number(response.data.currentBalance) : undefined;
+      const vNo = response.data?.voucherNo ? String(response.data.voucherNo) : '';
 
-      setSuccess(`व्यवहार यशस्वीरित्या नोंदवला गेला!${voucherInfo}${newBal}`);
+      setSaveSuccessModal({
+        title: `${txnLabel} नोंद यशस्वी!`,
+        details: [
+          ...(matchedAcc?.accountNo ? [{ label: 'खाते क्र.', value: String(matchedAcc.accountNo), mono: true }] : []),
+          ...(vNo ? [{ label: 'व्हाउचर क्र.', value: vNo, mono: true }] : []),
+          { label: 'माध्यम', value: formData.paymentMode === 'Cash' ? 'रोख' : formData.paymentMode === 'Bank' ? 'बँक' : 'वर्ग (Transfer)' },
+        ],
+        amountLabel: 'व्यवहार रक्कम',
+        amountValue: `₹${savedAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        secondaryAmountLabel: newBalVal !== undefined ? 'चालू शिल्लक' : undefined,
+        secondaryAmountValue:
+          newBalVal !== undefined
+            ? `₹${newBalVal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+            : undefined,
+      });
 
       const currentAccId = formData.savingAccountID;
       setFormData((prev) => ({
@@ -1031,18 +1047,6 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
             <span>{error}</span>
           </div>
           <button type="button" onClick={() => setError('')} className="text-rose-700 hover:text-rose-950 cursor-pointer">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {success && (
-        <div className="mb-2 p-2 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-sm flex items-center justify-between gap-2 text-xs font-bold shadow-2xs">
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{success}</span>
-          </div>
-          <button type="button" onClick={() => setSuccess('')} className="text-emerald-700 hover:text-emerald-950 cursor-pointer">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -2051,6 +2055,11 @@ const SavingTransactionEntry: React.FC<SavingTransactionEntryProps> = ({ voucher
           </div>
         </div>
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={() => setSaveSuccessModal(null)}
+      />
     </div>
   );
 };

@@ -298,7 +298,7 @@ export default function LoanBulkChargesMaster({ onNavigate }: LoanBulkChargesMas
     if (base.length > 0) return base;
     return [
       {
-        branchID: branchId || Number(user?.branchID || 1),
+        branchID: resolveWriteBranchId(user, branchId || globalBranchId),
         branchName: user?.branchName || 'मुख्य शाखा',
       },
     ];

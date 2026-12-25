@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Bhisi.Api.Data;
+using Bhisi.Api.Helpers;
 using Bhisi.Api.Models;
 
 namespace Bhisi.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
+    [EnforceBranchScope]
     public class AssetDepreciationsController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -58,6 +62,7 @@ namespace Bhisi.Api.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<AssetDepreciation>>> GetAssetDepreciations([FromQuery] int? assetId, [FromQuery] int? branchId)
         {
+            int? effBranch = User.ResolveOptionalBranchId(branchId > 0 ? branchId : null);
             var query = _context.AssetDepreciations
                                 .Include(d => d.Asset)
                                     .ThenInclude(a => a.Branch)
@@ -67,9 +72,9 @@ namespace Bhisi.Api.Controllers
             {
                 query = query.Where(d => d.AssetID == assetId.Value);
             }
-            if (branchId.HasValue && branchId.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(d => d.BranchID == branchId.Value);
+                query = query.Where(d => d.BranchID == effBranch.Value);
             }
             return await query.OrderByDescending(d => d.CalculationDate).ToListAsync();
         }
@@ -78,15 +83,16 @@ namespace Bhisi.Api.Controllers
         [HttpPost("preview")]
         public async Task<ActionResult<IEnumerable<DepreciationPreviewItem>>> PreviewDepreciation(DepreciationCalculationRequest request)
         {
+            int? effBranch = User.ResolveOptionalBranchId(request.BranchID > 0 ? request.BranchID : null);
             var query = _context.Assets
                                 .Include(a => a.Category)
                                 .Include(a => a.Branch)
                                 .Where(a => a.Status == "Active" && a.CurrentBookValue > 1)
                                 .AsQueryable();
 
-            if (request.BranchID.HasValue && request.BranchID.Value > 0)
+            if (effBranch.HasValue && effBranch.Value > 0)
             {
-                query = query.Where(a => a.BranchID == request.BranchID.Value);
+                query = query.Where(a => a.BranchID == effBranch.Value);
             }
 
             if (request.CategoryID.HasValue && request.CategoryID.Value > 0)
@@ -161,11 +167,19 @@ namespace Bhisi.Api.Controllers
                 var assetIds = request.Items.Select(i => i.AssetID).ToList();
                 var dbAssets = await _context.Assets.Where(a => assetIds.Contains(a.AssetID)).ToDictionaryAsync(a => a.AssetID);
 
+                if (!User.IsHeadOfficeAdmin() && dbAssets.Values.Any(a => !User.CanAccessBranch(a.BranchID)))
+                {
+                    await transaction.RollbackAsync();
+                    return Forbid();
+                }
+
+                int fallbackBranch = User.ResolveRequiredBranchId(request.BranchID > 0 ? request.BranchID : null);
+
                 // Group items by BranchID to post branch-specific balanced vouchers and audit records
                 var branchGroups = request.Items.GroupBy(i => 
                 {
                     if (dbAssets.TryGetValue(i.AssetID, out var a) && a.BranchID > 0) return a.BranchID;
-                    return i.BranchID > 0 ? i.BranchID : (request.BranchID > 0 ? request.BranchID : 1);
+                    return i.BranchID > 0 ? i.BranchID : fallbackBranch;
                 });
 
                 var branchVoucherMap = new Dictionary<int, int?>();
@@ -222,7 +236,7 @@ namespace Bhisi.Api.Controllers
                 {
                     if (!dbAssets.TryGetValue(item.AssetID, out var asset)) continue;
 
-                    int itemBranchId = asset.BranchID > 0 ? asset.BranchID : (item.BranchID > 0 ? item.BranchID : 1);
+                    int itemBranchId = asset.BranchID > 0 ? asset.BranchID : (item.BranchID > 0 ? item.BranchID : fallbackBranch);
                     int? voucherId = branchVoucherMap.ContainsKey(itemBranchId) ? branchVoucherMap[itemBranchId] : null;
 
                     // Update Asset values

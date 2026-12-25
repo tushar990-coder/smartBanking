@@ -9,6 +9,8 @@ namespace Bhisi.Api.Models
         [Key]
         public long CollectionId { get; set; }
 
+        public int? BranchID { get; set; }
+
         [Required]
         public int PigmyAccountId { get; set; }
 

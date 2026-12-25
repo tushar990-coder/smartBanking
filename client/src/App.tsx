@@ -91,6 +91,7 @@ const SwanidhiReport = React.lazy(() => import('./components/SwanidhiReport'));
 const RegulatoryMisReport = React.lazy(() => import('./components/RegulatoryMisReport'));
 const CrrReport = React.lazy(() => import('./components/CrrReport'));
 const IbtReconciliationReport = React.lazy(() => import('./components/IbtReconciliationReport'));
+const BranchComparativeMisReport = React.lazy(() => import('./components/BranchComparativeMisReport'));
 const GeneralLedger = React.lazy(() => import('./components/GeneralLedger'));
 const CashBookReport = React.lazy(() => import('./components/CashBookReport'));
 const VoucherPrint = React.lazy(() => import('./components/VoucherPrint'));
@@ -506,6 +507,7 @@ function App() {
     'gold-pledge-receipt-report': '/reports/gold-pledge-receipt',
     'audit-logs': '/reports/audit-logs',
     'ibt-reconciliation-report': '/reports/ibt-reconciliation',
+    'branch-comparative-mis-report': '/reports/branch-comparative-mis',
     'loan-outstanding-report': '/reports/loan-outstanding',
     'closed-loan-report': '/reports/closed-loans',
     'share-certificate-report': '/reports/share-certificate',
@@ -1128,7 +1130,7 @@ function App() {
         )}
 
         {/* Day End / EOD Module Screens */}
-        {(activeTab === 'day-end' || activeTab === 'eod-dashboard') && <DayEndDashboard />}
+        {(activeTab === 'day-end' || activeTab === 'eod-dashboard') && <DayEndDashboard onNavigate={handleNavigate} />}
 
         {/* NPA Module Screens */}
         {activeTab === 'npa-dashboard' && <NpaDashboard onNavigate={handleNavigate} />}
@@ -1267,6 +1269,7 @@ function App() {
         {activeTab === 'balance-sheet' && <BalanceSheet onClose={() => handleNavigate('reports')} />}
         {activeTab === 'balance-sheet-form-n' && <BalanceSheetFormN onClose={() => handleNavigate('reports')} />}
         {activeTab === 'ibt-reconciliation-report' && <IbtReconciliationReport onClose={() => handleNavigate('reports')} />}
+        {activeTab === 'branch-comparative-mis-report' && <BranchComparativeMisReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'swanidhi-report' && <SwanidhiReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'regulatory-mis-report' && <RegulatoryMisReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'crr-report' && <CrrReport onClose={() => handleNavigate('reports')} />}

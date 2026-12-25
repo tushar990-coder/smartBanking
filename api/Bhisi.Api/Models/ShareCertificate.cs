@@ -10,6 +10,8 @@ namespace Bhisi.Api.Models
         [Key]
         public int CertificateId { get; set; }
 
+        public int? BranchID { get; set; }
+
         [Required]
         public int ShareAccountId { get; set; }
 

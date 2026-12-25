@@ -35,6 +35,7 @@ import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import CbsDateInput from './common/CbsDateInput';
 import DepositCollateralSelectorModal from './DepositCollateralSelectorModal';
 import LoanSanctionLetterPrintModal from './LoanSanctionLetterPrintModal';
+import OpeningBalanceSaveSuccessModal, { OpeningBalanceSuccessModalData } from './common/OpeningBalanceSaveSuccessModal';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, filterSchemesForBranch } from '../utils/apiCache';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser, resolveWriteBranchId } from '../utils/branchAccess';
@@ -160,6 +161,14 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
+  const [saveSuccessModal, setSaveSuccessModal] = useState<OpeningBalanceSuccessModalData | null>(null);
+  const pendingAfterSanctionModalRef = useRef<(() => void) | null>(null);
+  const handleCloseSaveSuccessModal = () => {
+    const nextAction = pendingAfterSanctionModalRef.current;
+    pendingAfterSanctionModalRef.current = null;
+    setSaveSuccessModal(null);
+    if (nextAction) nextAction();
+  };
   const [showAdvancedTerms, setShowAdvancedTerms] = useState<boolean>(false);
   const [showRejectInput, setShowRejectInput] = useState<boolean>(false);
 
@@ -300,7 +309,7 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
         }));
       }
     }).catch(() => {});
-    axios.get('/api/LoanRates', { params: { branchId: user?.branchID || 1 } }).then(r => {
+    axios.get('/api/LoanRates', { params: { branchId: resolveWriteBranchId(user, globalBranchId) } }).then(r => {
       if (Array.isArray(r.data)) setLoanRates(r.data);
     }).catch(() => {});
   }, []);
@@ -1028,18 +1037,43 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
       if (showRegisterModal) fetchRegisterList();
 
       if (targetStatus === 'Sanctioned') {
-        setSuccess(`कर्ज अर्ज #${updatedApp.applicationNo} (मंजुरी क्र. ${updatedApp.sanctionNo || '-'}) ₹${Number(updatedApp.sanctionedAmount).toLocaleString('en-IN')} रकमेस यशस्वीरीत्या मंजूर झाला!`);
+        const sanctionAmt = Number(updatedApp.sanctionedAmount || 0);
+        const modalData: OpeningBalanceSuccessModalData = {
+          title: 'कर्ज अर्ज मंजूर झाला!',
+          subtitle: `कर्ज अर्ज #${updatedApp.applicationNo} यशस्वीरीत्या मंजूर झाला!`,
+          details: [
+            { label: 'अर्ज क्र.', value: String(updatedApp.applicationNo || '-'), mono: true },
+            { label: 'मंजुरी क्र.', value: String(updatedApp.sanctionNo || '-'), mono: true },
+          ],
+          amountLabel: 'मंजूर रक्कम',
+          amountValue: `₹${sanctionAmt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+        };
         if (!isPassingMode) {
           if (onProceedToDisbursement) {
-            onProceedToDisbursement(updatedApp);
+            pendingAfterSanctionModalRef.current = () => onProceedToDisbursement(updatedApp);
           } else if (onNavigate) {
-            onNavigate('loan-process', { subTab: '3' });
+            pendingAfterSanctionModalRef.current = () => onNavigate('loan-process', { subTab: '3' });
+          } else {
+            pendingAfterSanctionModalRef.current = null;
           }
+        } else {
+          pendingAfterSanctionModalRef.current = null;
         }
+        setSaveSuccessModal(modalData);
       } else if (targetStatus === 'OnHold') {
-        setSuccess(`कर्ज अर्ज #${updatedApp.applicationNo} त्रुटी पूर्ततेसाठी होल्ड (On Hold) ठेवण्यात आला आहे.`);
+        pendingAfterSanctionModalRef.current = null;
+        setSaveSuccessModal({
+          title: 'कर्ज अर्ज होल्डवर ठेवला!',
+          subtitle: `कर्ज अर्ज #${updatedApp.applicationNo} त्रुटी पूर्ततेसाठी होल्ड (On Hold) ठेवण्यात आला आहे.`,
+          details: [{ label: 'अर्ज क्र.', value: String(updatedApp.applicationNo || '-'), mono: true }],
+        });
       } else {
-        setSuccess(`कर्ज अर्ज #${updatedApp.applicationNo} नामंजूर (Rejected) म्हणून नोंदवला गेला.`);
+        pendingAfterSanctionModalRef.current = null;
+        setSaveSuccessModal({
+          title: 'कर्ज अर्ज नामंजूर केला!',
+          subtitle: `कर्ज अर्ज #${updatedApp.applicationNo} नामंजूर (Rejected) म्हणून नोंदवला गेला.`,
+          details: [{ label: 'अर्ज क्र.', value: String(updatedApp.applicationNo || '-'), mono: true }],
+        });
       }
     } catch (err: any) {
       const errData = err?.response?.data;
@@ -2914,6 +2948,11 @@ const LoanSanctionMaster: React.FC<LoanSanctionMasterProps> = ({
           onClose={() => setPrintLetterApp(null)}
         />
       )}
+
+      <OpeningBalanceSaveSuccessModal
+        data={saveSuccessModal}
+        onClose={handleCloseSaveSuccessModal}
+      />
     </div>
   );
 };

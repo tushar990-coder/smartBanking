@@ -887,5 +887,180 @@ namespace Bhisi.Api.Tests
             Assert.Null(await db.FdTransactions.FindAsync(914));
             Assert.Equal("Matured", (await db.FdAccounts.FindAsync(997))!.Status);
         }
+
+        [Fact]
+        public async Task RollbackRenewalByVoucher_OrphanedLegacyDuplicate_DeletesOnlyOrphanAndPreservesRealRenewal()
+        {
+            await using var db = CreateContext();
+            var businessDate = new DateTime(2026, 4, 29);
+            await SeedEnvironmentAsync(db, businessDate, policy: "NEW_RECEIPT");
+
+            // Model Bambavade Urban exact scenario:
+            // oldAccount 119 (001-402-0000109-1) Renewed -> realNewAccount 367 (001-402-0000367-5, ParentFdAccountID=119, Approved)
+            // + orphanAccount 357 (001-402-0000357-6, ParentFdAccountID=null, Pending JV-FD-REN-001-402-0000357-6)
+            db.FdAccounts.AddRange(
+                new FdAccount { FdAccountID = 119, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000109-1", OpeningDate = new DateTime(2025, 3, 12), MaturityDate = new DateTime(2026, 4, 12), DepositAmount = 30000m, Status = "Renewed", RootFdAccountID = 119 },
+                new FdAccount { FdAccountID = 367, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000367-5", OpeningDate = businessDate, MaturityDate = businessDate.AddYears(1), DepositAmount = 30000m, Status = "Active", ParentFdAccountID = 119, RootFdAccountID = 119, RenewalCycleNo = 1 },
+                new FdAccount { FdAccountID = 357, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000357-6", OpeningDate = businessDate, MaturityDate = businessDate.AddYears(1), DepositAmount = 30000m, Status = "Active", ParentFdAccountID = null, RootFdAccountID = 357, Remarks = "नूतनीकरण खाते (Renewed from): 001-402-0000109-1" }
+            );
+
+            var orphanVoucher = new Voucher
+            {
+                VoucherID = 1015,
+                BranchID = 1,
+                VoucherNo = "JV-FD-REN-001-402-0000357-6",
+                VoucherDate = businessDate,
+                VoucherType = "Journal",
+                TotalAmount = 30000m,
+                Status = "Pending",
+                Narration = "मुदत ठेव मुद्दल नूतनीकरण (FD Principal Renewal): 001-402-0000109-1 -> 001-402-0000357-6"
+            };
+            var realVoucher = new Voucher
+            {
+                VoucherID = 1219,
+                BranchID = 1,
+                VoucherNo = "JV-FD-REN-001-402-0000367-5",
+                VoucherDate = businessDate,
+                VoucherType = "Journal",
+                TotalAmount = 30000m,
+                Status = "Approved",
+                Narration = "मुदत ठेव मुद्दल नूतनीकरण (FD Principal Renewal): 001-402-0000109-1 -> 001-402-0000367-5"
+            };
+            db.Vouchers.AddRange(orphanVoucher, realVoucher);
+
+            db.FdTransactions.AddRange(
+                new FdTransaction { FdTransactionID = 386, BranchID = 1, FdAccountID = 357, VoucherID = 1015, TransactionDate = businessDate, TransactionType = "Opening", DebitCredit = "Cr", Amount = 30000m },
+                new FdTransaction { FdTransactionID = 404, BranchID = 1, FdAccountID = 119, VoucherID = 1219, TransactionDate = businessDate, TransactionType = "Renewal", DebitCredit = "Dr", Amount = 30000m }
+            );
+            await db.SaveChangesAsync();
+
+            var res = await FdRenewalRollbackHelper.RollbackRenewalByVoucherAsync(db, orphanVoucher, deletePrimaryVoucherRecord: true);
+
+            Assert.True(res.WasRenewal);
+            Assert.True(res.IsOrphanDuplicateCleanup);
+            Assert.Equal("001-402-0000357-6", res.NewAccountNo);
+            Assert.Equal("001-402-0000109-1", res.OldAccountNo);
+
+            // Orphan account, its opening tx, and pending orphan voucher are deleted
+            Assert.Null(await db.FdAccounts.FindAsync(357));
+            Assert.Null(await db.FdTransactions.FindAsync(386));
+            Assert.Null(await db.Vouchers.FindAsync(1015));
+
+            // Original account & real renewal remain 100% untouched
+            Assert.Equal("Renewed", (await db.FdAccounts.FindAsync(119))!.Status);
+            Assert.Equal("Active", (await db.FdAccounts.FindAsync(367))!.Status);
+            Assert.Equal("Approved", (await db.Vouchers.FindAsync(1219))!.Status);
+            Assert.NotNull(await db.FdTransactions.FindAsync(404));
+        }
+
+        [Fact]
+        public async Task RollbackRenewalByVoucher_OrphanedLegacyDuplicate_BlockedWhenChildHasAccrualOrLien()
+        {
+            await using var db = CreateContext();
+            var businessDate = new DateTime(2026, 4, 29);
+            await SeedEnvironmentAsync(db, businessDate, policy: "NEW_RECEIPT");
+
+            db.FdAccounts.AddRange(
+                new FdAccount { FdAccountID = 119, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000109-1", OpeningDate = new DateTime(2025, 3, 12), MaturityDate = new DateTime(2026, 4, 12), DepositAmount = 30000m, Status = "Renewed" },
+                new FdAccount { FdAccountID = 367, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000367-5", OpeningDate = businessDate, MaturityDate = businessDate.AddYears(1), DepositAmount = 30000m, Status = "Active", ParentFdAccountID = 119 },
+                new FdAccount { FdAccountID = 357, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000357-6", OpeningDate = businessDate, MaturityDate = businessDate.AddYears(1), DepositAmount = 30000m, Status = "Active", ParentFdAccountID = null, IsLienMarked = true, Remarks = "नूतनीकरण खाते (Renewed from): 001-402-0000109-1" }
+            );
+            var orphanVoucher = new Voucher
+            {
+                VoucherID = 1015,
+                BranchID = 1,
+                VoucherNo = "JV-FD-REN-001-402-0000357-6",
+                VoucherDate = businessDate,
+                VoucherType = "Journal",
+                TotalAmount = 30000m,
+                Status = "Pending",
+                Narration = "मुदत ठेव मुद्दल नूतनीकरण (FD Principal Renewal): 001-402-0000109-1 -> 001-402-0000357-6"
+            };
+            db.Vouchers.Add(orphanVoucher);
+            db.FdTransactions.Add(new FdTransaction { FdTransactionID = 386, BranchID = 1, FdAccountID = 357, VoucherID = 1015, TransactionDate = businessDate, TransactionType = "Opening", DebitCredit = "Cr", Amount = 30000m });
+            await db.SaveChangesAsync();
+
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                FdRenewalRollbackHelper.RollbackRenewalByVoucherAsync(db, orphanVoucher, deletePrimaryVoucherRecord: true));
+            Assert.Contains("तारण बोजा", ex.Message);
+
+            // Switch from Lien to Interest Accrual and verify blocked as well
+            var orphan = await db.FdAccounts.FindAsync(357);
+            orphan!.IsLienMarked = false;
+            db.FdInterestAccruals.Add(new FdInterestAccrual { FdAccountID = 357, VoucherID = 8888, AccrualDate = businessDate.AddMonths(1), InterestAmount = 500m });
+            await db.SaveChangesAsync();
+
+            var ex2 = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                FdRenewalRollbackHelper.RollbackRenewalByVoucherAsync(db, orphanVoucher, deletePrimaryVoucherRecord: true));
+            Assert.Contains("Accrual", ex2.Message);
+        }
+
+        [Fact]
+        public async Task RollbackRenewalByVoucher_MissingLink_BlockedWhenParentStillRenewedWithNoOtherChildAndNoRemarksMatch()
+        {
+            await using var db = CreateContext();
+            var businessDate = new DateTime(2026, 4, 29);
+            await SeedEnvironmentAsync(db, businessDate, policy: "NEW_RECEIPT");
+
+            // Ambiguous broken chain: parent is Renewed with NO other child and NO Remarks referencing 357-6
+            db.FdAccounts.AddRange(
+                new FdAccount { FdAccountID = 119, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000109-1", OpeningDate = new DateTime(2025, 3, 12), MaturityDate = new DateTime(2026, 4, 12), DepositAmount = 30000m, Status = "Renewed", Remarks = "legacy renewal" },
+                new FdAccount { FdAccountID = 357, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000357-6", OpeningDate = businessDate, MaturityDate = businessDate.AddYears(1), DepositAmount = 30000m, Status = "Active", ParentFdAccountID = null, Remarks = "नूतनीकरण खाते (Renewed from): 001-402-0000109-1" }
+            );
+            var orphanVoucher = new Voucher
+            {
+                VoucherID = 1015,
+                BranchID = 1,
+                VoucherNo = "JV-FD-REN-001-402-0000357-6",
+                VoucherDate = businessDate,
+                VoucherType = "Journal",
+                TotalAmount = 30000m,
+                Status = "Pending",
+                Narration = "मुदत ठेव मुद्दल नूतनीकरण (FD Principal Renewal): 001-402-0000109-1 -> 001-402-0000357-6"
+            };
+            db.Vouchers.Add(orphanVoucher);
+            db.FdTransactions.Add(new FdTransaction { FdTransactionID = 386, BranchID = 1, FdAccountID = 357, VoucherID = 1015, TransactionDate = businessDate, TransactionType = "Opening", DebitCredit = "Cr", Amount = 30000m });
+            await db.SaveChangesAsync();
+
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                FdRenewalRollbackHelper.RollbackRenewalByVoucherAsync(db, orphanVoucher, deletePrimaryVoucherRecord: true));
+            Assert.Contains("अपूर्ण साखळीवर रोलबॅक करता येत नाही", ex.Message);
+        }
+
+        [Fact]
+        public async Task RollbackRenewalByVoucher_LegacySoleChildWithNullParentFk_RestoresOldAccountWhenRemarksMatch()
+        {
+            await using var db = CreateContext();
+            var businessDate = new DateTime(2026, 4, 29);
+            await SeedEnvironmentAsync(db, businessDate, policy: "NEW_RECEIPT");
+
+            // Case D: Parent is Renewed with NO other child, and parent Remarks explicitly references 001-402-0000357-6
+            db.FdAccounts.AddRange(
+                new FdAccount { FdAccountID = 119, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000109-1", OpeningDate = new DateTime(2025, 3, 12), MaturityDate = new DateTime(2026, 4, 12), DepositAmount = 30000m, Status = "Renewed", Remarks = "legacy | नूतनीकरण दिनांक: 29/04/2026 (नवीन CBS: 001-402-0000357-6)" },
+                new FdAccount { FdAccountID = 357, BranchID = 1, FinancialYearID = 1, CustomerID = 1, FdSchemeID = 1, AccountNo = "001-402-0000357-6", OpeningDate = businessDate, MaturityDate = businessDate.AddYears(1), DepositAmount = 30000m, Status = "Active", ParentFdAccountID = null, Remarks = "नूतनीकरण खाते (Renewed from): 001-402-0000109-1" }
+            );
+            var orphanVoucher = new Voucher
+            {
+                VoucherID = 1015,
+                BranchID = 1,
+                VoucherNo = "JV-FD-REN-001-402-0000357-6",
+                VoucherDate = businessDate,
+                VoucherType = "Journal",
+                TotalAmount = 30000m,
+                Status = "Pending",
+                Narration = "मुदत ठेव मुद्दल नूतनीकरण (FD Principal Renewal): 001-402-0000109-1 -> 001-402-0000357-6"
+            };
+            db.Vouchers.Add(orphanVoucher);
+            db.FdTransactions.Add(new FdTransaction { FdTransactionID = 386, BranchID = 1, FdAccountID = 357, VoucherID = 1015, TransactionDate = businessDate, TransactionType = "Opening", DebitCredit = "Cr", Amount = 30000m });
+            await db.SaveChangesAsync();
+
+            var res = await FdRenewalRollbackHelper.RollbackRenewalByVoucherAsync(db, orphanVoucher, deletePrimaryVoucherRecord: true);
+
+            Assert.True(res.WasRenewal);
+            Assert.False(res.IsOrphanDuplicateCleanup);
+            Assert.Null(await db.FdAccounts.FindAsync(357));
+            Assert.Null(await db.Vouchers.FindAsync(1015));
+            Assert.Equal("Matured", (await db.FdAccounts.FindAsync(119))!.Status);
+        }
     }
 }

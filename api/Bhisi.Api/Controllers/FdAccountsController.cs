@@ -6288,6 +6288,30 @@ namespace Bhisi.Api.Controllers
                 return BadRequest("जुने मुदत ठेव खाते सक्रिय (Active) किंवा मुदतपूर्ण (Matured) नाही किंवा यापूर्वीच बंद/नूतनीकरण करण्यात आलेले आहे.");
             }
 
+            // Duplicate Renewal Guard 1: Check if a child renewal FD account already exists
+            var existingChildRenewal = await _context.FdAccounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(c => c.ParentFdAccountID == oldAccount.FdAccountID);
+            if (existingChildRenewal != null)
+            {
+                return BadRequest($"या मुदत ठेव खात्याचे नूतनीकरण खाते क्र. '{existingChildRenewal.AccountNo}' आधीच तयार झालेले आहे. एकाच ठेवीचे दुहेरी नूतनीकरण करता येत नाही.");
+            }
+
+            // Duplicate Renewal Guard 2: Check if a Pending/Approved Renewal or Closure voucher already exists
+            var existingSettlementTx = await _context.FdTransactions
+                .AsNoTracking()
+                .Include(t => t.Voucher)
+                .Where(t => t.FdAccountID == oldAccount.FdAccountID &&
+                            (t.TransactionType == "Renewal" || t.TransactionType == "Payout" || t.TransactionType == "Premature_Close") &&
+                            t.Voucher != null &&
+                            (t.Voucher.Status == "Pending" || t.Voucher.Status == "Approved"))
+                .Select(t => new { t.Voucher!.VoucherNo, t.Voucher.Status })
+                .FirstOrDefaultAsync();
+            if (existingSettlementTx != null)
+            {
+                return BadRequest($"या मुदत ठेव खात्याचे नूतनीकरण/क्लोजर व्हाउचर क्र. '{existingSettlementTx.VoucherNo}' ({existingSettlementTx.Status}) आधीच अस्तित्वात आहे. आधी ते व्हाउचर पास किंवा डिलीट करा.");
+            }
+
             // Multi-branch Security: Restrict renewal to Account's Home Branch or Head Office
             int userBranchId = User.GetOperatingBranchId();
             bool isHO = User.IsHeadOfficeAdmin();
@@ -7017,8 +7041,24 @@ namespace Bhisi.Api.Controllers
                             AppendDeductionCreditVoucherDetails(voucher2.VoucherID, oldAccount.CustomerID, linkedMemberId, deductionRes.Items);
                         }
 
+                        // Idempotent FdTransaction insertion helper (prevents duplicate Interest Payout / Renewal rows)
+                        async Task AddUniqueFdTxAsync(FdTransaction fdTx)
+                        {
+                            bool existsLocal = _context.FdTransactions.Local.Any(t =>
+                                t.FdAccountID == fdTx.FdAccountID &&
+                                t.VoucherID == fdTx.VoucherID &&
+                                t.TransactionType == fdTx.TransactionType);
+                            if (existsLocal) return;
+
+                            bool existsDb = await _context.FdTransactions.AnyAsync(t =>
+                                t.FdAccountID == fdTx.FdAccountID &&
+                                t.VoucherID == fdTx.VoucherID &&
+                                t.TransactionType == fdTx.TransactionType);
+                            if (!existsDb) _context.FdTransactions.Add(fdTx);
+                        }
+
                         // Log FdTransactions
-                        _context.FdTransactions.Add(new FdTransaction
+                        await AddUniqueFdTxAsync(new FdTransaction
                         {
                             BranchID = oldAccount.BranchID,
                             FdAccountID = oldAccount.FdAccountID,
@@ -7031,7 +7071,7 @@ namespace Bhisi.Api.Controllers
 
                         if (grossInterestSettlement > 0 && voucher2 != null)
                         {
-                            _context.FdTransactions.Add(new FdTransaction
+                            await AddUniqueFdTxAsync(new FdTransaction
                             {
                                 BranchID = oldAccount.BranchID,
                                 FdAccountID = oldAccount.FdAccountID,
@@ -7045,7 +7085,7 @@ namespace Bhisi.Api.Controllers
 
                         if (overdueInterest > 0)
                         {
-                            _context.FdTransactions.Add(new FdTransaction
+                            await AddUniqueFdTxAsync(new FdTransaction
                             {
                                 BranchID = oldAccount.BranchID,
                                 FdAccountID = oldAccount.FdAccountID,
@@ -7057,7 +7097,7 @@ namespace Bhisi.Api.Controllers
                             });
                         }
 
-                        _context.FdTransactions.Add(new FdTransaction
+                        await AddUniqueFdTxAsync(new FdTransaction
                         {
                             BranchID = newAccount.BranchID,
                             FdAccountID = newAccount.FdAccountID,
@@ -7112,8 +7152,24 @@ namespace Bhisi.Api.Controllers
                         // Cr Optional Settlement Deduction Ledgers (e.g. TDS deducted before rollover)
                         AppendDeductionCreditVoucherDetails(singleVoucher.VoucherID, oldAccount.CustomerID, linkedMemberId, deductionRes.Items);
 
+                        // Idempotent FdTransaction insertion helper (prevents duplicate Renewal / Opening rows)
+                        async Task AddUniqueSingleFdTxAsync(FdTransaction fdTx)
+                        {
+                            bool existsLocal = _context.FdTransactions.Local.Any(t =>
+                                t.FdAccountID == fdTx.FdAccountID &&
+                                t.VoucherID == fdTx.VoucherID &&
+                                t.TransactionType == fdTx.TransactionType);
+                            if (existsLocal) return;
+
+                            bool existsDb = await _context.FdTransactions.AnyAsync(t =>
+                                t.FdAccountID == fdTx.FdAccountID &&
+                                t.VoucherID == fdTx.VoucherID &&
+                                t.TransactionType == fdTx.TransactionType);
+                            if (!existsDb) _context.FdTransactions.Add(fdTx);
+                        }
+
                         // Log Transactions
-                        _context.FdTransactions.Add(new FdTransaction
+                        await AddUniqueSingleFdTxAsync(new FdTransaction
                         {
                             BranchID = oldAccount.BranchID,
                             FdAccountID = oldAccount.FdAccountID,
@@ -7126,7 +7182,7 @@ namespace Bhisi.Api.Controllers
 
                         if (overdueInterest > 0)
                         {
-                            _context.FdTransactions.Add(new FdTransaction
+                            await AddUniqueSingleFdTxAsync(new FdTransaction
                             {
                                 BranchID = oldAccount.BranchID,
                                 FdAccountID = oldAccount.FdAccountID,
@@ -7138,7 +7194,7 @@ namespace Bhisi.Api.Controllers
                             });
                         }
 
-                        _context.FdTransactions.Add(new FdTransaction
+                        await AddUniqueSingleFdTxAsync(new FdTransaction
                         {
                             BranchID = newAccount.BranchID,
                             FdAccountID = newAccount.FdAccountID,

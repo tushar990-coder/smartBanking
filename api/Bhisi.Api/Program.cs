@@ -404,7 +404,7 @@ try
             }
         }
 
-        const string startupSchemaFingerprint = "2026-12-25-deposit-lien-autoheal-v1";
+        const string startupSchemaFingerprint = "2026-12-26-fd-renewal-orphan-guard-v1";
         bool skipStartupDdl = false;
         if (tablesExist)
         {
@@ -6108,6 +6108,47 @@ try
         catch (Exception lienHealEx)
         {
             Log.Warning(lienHealEx, "Failed to run stale deposit lien auto-heal on startup");
+        }
+
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(@"
+                -- A. Filtered Unique Index on FdAccounts(ParentFdAccountID) to prevent duplicate renewals at DB level
+                IF OBJECT_ID(N'dbo.FdAccounts', N'U') IS NOT NULL
+                   AND COL_LENGTH(N'dbo.FdAccounts', N'ParentFdAccountID') IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_FdAccounts_ParentFdAccountID' AND object_id = OBJECT_ID(N'dbo.FdAccounts'))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM [dbo].[FdAccounts]
+                       WHERE [ParentFdAccountID] IS NOT NULL
+                       GROUP BY [ParentFdAccountID]
+                       HAVING COUNT(*) > 1
+                   )
+                BEGIN
+                    SET QUOTED_IDENTIFIER ON;
+                    SET ANSI_NULLS ON;
+                    EXEC(N'CREATE UNIQUE NONCLUSTERED INDEX [UX_FdAccounts_ParentFdAccountID] ON [dbo].[FdAccounts] ([ParentFdAccountID]) WHERE [ParentFdAccountID] IS NOT NULL;');
+                END
+
+                -- B. Deduplicate exact duplicate FdTransactions rows created by legacy retries
+                IF OBJECT_ID(N'dbo.FdTransactions', N'U') IS NOT NULL
+                BEGIN
+                    ;WITH DupFdTx AS (
+                        SELECT [FdTransactionID],
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY [FdAccountID], [VoucherID], [TransactionType], [DebitCredit], [Amount]
+                                   ORDER BY [FdTransactionID] ASC
+                               ) AS rn
+                        FROM [dbo].[FdTransactions]
+                        WHERE [VoucherID] > 0
+                          AND [TransactionType] IN ('Opening', 'Renewal', 'Interest Payout', 'Payout', 'Premature_Close')
+                    )
+                    DELETE FROM DupFdTx WHERE rn > 1;
+                END
+            ");
+        }
+        catch (Exception fdGuardEx)
+        {
+            Log.Warning(fdGuardEx, "Failed to apply FD renewal duplicate guard index / FdTransactions dedup on startup");
         }
 
         try

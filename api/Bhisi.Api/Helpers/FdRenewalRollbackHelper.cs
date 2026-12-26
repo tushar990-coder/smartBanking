@@ -12,6 +12,7 @@ namespace Bhisi.Api.Helpers
     public class FdRenewalRollbackResult
     {
         public bool WasRenewal { get; set; }
+        public bool IsOrphanDuplicateCleanup { get; set; }
         public string? OldAccountNo { get; set; }
         public string? NewAccountNo { get; set; }
         public int? OldFdAccountId { get; set; }
@@ -365,12 +366,53 @@ namespace Bhisi.Api.Helpers
             return (oldAccount, newAccount, siblingVouchers);
         }
 
-        private static async Task ValidateRenewalRollbackGuardsAsync(
+        private static string? ExtractSourceOldAccountNoFromRenewalMetadata(Voucher primaryVoucher, FdAccount newAccount)
+        {
+            var newVariants = BuildAccountNumberVariants(newAccount.AccountNo)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (!string.IsNullOrWhiteSpace(primaryVoucher.Narration))
+            {
+                var arrowMatch = Regex.Match(
+                    primaryVoucher.Narration,
+                    @"([A-Za-z0-9\-]+)\s*->\s*([A-Za-z0-9\-]+)");
+                if (arrowMatch.Success)
+                {
+                    string srcCandidate = arrowMatch.Groups[1].Value.Trim();
+                    string dstCandidate = arrowMatch.Groups[2].Value.Trim();
+                    if (!string.IsNullOrWhiteSpace(srcCandidate) &&
+                        (!newVariants.Any() || newVariants.Contains(dstCandidate)))
+                    {
+                        return srcCandidate;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(newAccount.Remarks))
+            {
+                var remMatch = Regex.Match(
+                    newAccount.Remarks,
+                    @"(?:Renewed from\)\s*:|Renewed from\s*:)\s*([A-Za-z0-9\-]+)",
+                    RegexOptions.IgnoreCase);
+                if (remMatch.Success)
+                {
+                    string srcCandidate = remMatch.Groups[1].Value.Trim();
+                    if (!string.IsNullOrWhiteSpace(srcCandidate))
+                    {
+                        return srcCandidate;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static async Task ValidateChildAccountHasNoDownstreamActivityAsync(
             AppDbContext context,
-            FdAccount oldAccount,
             FdAccount newAccount,
             List<Voucher> siblingVouchers,
-            HashSet<int> allRenewalVoucherIds)
+            HashSet<int> allRenewalVoucherIds,
+            FdAccount? oldAccount)
         {
             var approvedSibling = siblingVouchers.FirstOrDefault(sv =>
                 string.Equals(sv.Status, "Approved", StringComparison.OrdinalIgnoreCase));
@@ -386,7 +428,7 @@ namespace Bhisi.Api.Helpers
             bool pledgedInCollaterals = await context.LoanDepositCollaterals
                 .AnyAsync(c => c.CollateralType == "FixedDeposit" && c.DepositAccountID == newAccount.FdAccountID && c.LienStatus != "Released");
 
-            bool isInheritedFromParent = oldAccount.IsLienMarked &&
+            bool isInheritedFromParent = oldAccount != null && oldAccount.IsLienMarked &&
                 (string.IsNullOrWhiteSpace(newAccount.LienLoanAccountNo) ||
                  string.IsNullOrWhiteSpace(oldAccount.LienLoanAccountNo) ||
                  string.Equals(newAccount.LienLoanAccountNo, oldAccount.LienLoanAccountNo, StringComparison.OrdinalIgnoreCase));
@@ -422,6 +464,17 @@ namespace Bhisi.Api.Helpers
                 throw new InvalidOperationException(
                     $"नवीन मुदत ठेव खाते क्र. {newAccount.AccountNo} वर पुढील व्याज जमा (Accrual), MIS किंवा इतर व्यवहार झालेले असल्यामुळे रिन्यूअल व्हाउचर डिलीट करता येत नाही.");
             }
+        }
+
+        private static async Task ValidateRenewalRollbackGuardsAsync(
+            AppDbContext context,
+            FdAccount oldAccount,
+            FdAccount newAccount,
+            List<Voucher> siblingVouchers,
+            HashSet<int> allRenewalVoucherIds)
+        {
+            await ValidateChildAccountHasNoDownstreamActivityAsync(
+                context, newAccount, siblingVouchers, allRenewalVoucherIds, oldAccount);
         }
 
         private static async Task RestoreInheritedLienToOldAccountAsync(
@@ -525,12 +578,6 @@ namespace Bhisi.Api.Helpers
 
             var (oldAccount, newAccount, siblingVouchers) = await ResolveRenewalLinkageAsync(context, primaryVoucher);
 
-            if (oldAccount == null || newAccount == null)
-            {
-                throw new InvalidOperationException(
-                    $"रिन्यूअल व्हाउचर ({primaryVoucher.VoucherNo}) साठी मूळ व नवीन मुदत ठेव खात्याचा संपूर्ण डेटाबेस दुवा (FdTransactions / FdAutoRenewalLogs / ParentFdAccountID) सापडला नाही. अपूर्ण साखळीवर रोलबॅक करता येत नाही.");
-            }
-
             var allRenewalVoucherIds = new HashSet<int> { primaryVoucher.VoucherID };
             foreach (var sv in siblingVouchers) allRenewalVoucherIds.Add(sv.VoucherID);
 
@@ -539,6 +586,135 @@ namespace Bhisi.Api.Helpers
             foreach (var sv in siblingVouchers)
             {
                 if (!string.IsNullOrWhiteSpace(sv.VoucherNo)) allRenewalVoucherNos.Add(sv.VoucherNo);
+            }
+
+            // Handle legacy orphaned duplicate renewals (where newAccount.ParentFdAccountID is NULL and old FK row is missing)
+            if (oldAccount == null && newAccount != null)
+            {
+                string pNo = primaryVoucher.VoucherNo ?? string.Empty;
+                bool isPrimaryRenewalVoucher =
+                    pNo.StartsWith("JV-FD-REN-", StringComparison.OrdinalIgnoreCase) ||
+                    pNo.StartsWith("JV-FD-AUTOREN-", StringComparison.OrdinalIgnoreCase);
+                bool isPrimaryPending = !string.Equals(primaryVoucher.Status, "Approved", StringComparison.OrdinalIgnoreCase);
+
+                if (isPrimaryRenewalVoucher && isPrimaryPending)
+                {
+                    string? extractedOldAccNo = ExtractSourceOldAccountNoFromRenewalMetadata(primaryVoucher, newAccount);
+                    if (!string.IsNullOrWhiteSpace(extractedOldAccNo))
+                    {
+                        var referencedOldAccount = await FindFdAccountByAnyNumberAsync(context, extractedOldAccNo);
+                        bool canCleanOrphanWithoutTouchingOld = false;
+                        bool canRestoreSoleLegacyOld = false;
+
+                        if (referencedOldAccount == null)
+                        {
+                            // Case C: Original FD was already deleted from DB
+                            canCleanOrphanWithoutTouchingOld = true;
+                        }
+                        else
+                        {
+                            bool hasDifferentValidChild = await context.FdAccounts
+                                .AnyAsync(c => c.ParentFdAccountID == referencedOldAccount.FdAccountID &&
+                                               c.FdAccountID != newAccount.FdAccountID);
+                            bool oldIsActiveOrMatured =
+                                string.Equals(referencedOldAccount.Status, "Active", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(referencedOldAccount.Status, "Matured", StringComparison.OrdinalIgnoreCase);
+                            bool oldRemarksReferenceNew =
+                                !string.IsNullOrWhiteSpace(referencedOldAccount.Remarks) &&
+                                BuildAccountNumberVariants(newAccount.AccountNo)
+                                    .Any(v => referencedOldAccount.Remarks.Contains(v, StringComparison.OrdinalIgnoreCase));
+
+                            if (hasDifferentValidChild || oldIsActiveOrMatured)
+                            {
+                                // Case A (already renewed to another valid child FD) or Case B (already Active/Matured)
+                                canCleanOrphanWithoutTouchingOld = true;
+                            }
+                            else if (string.Equals(referencedOldAccount.Status, "Renewed", StringComparison.OrdinalIgnoreCase) &&
+                                     oldRemarksReferenceNew)
+                            {
+                                // Case D: Sole legacy child with NULL ParentFdAccountID whose parent explicitly points to it
+                                canRestoreSoleLegacyOld = true;
+                            }
+                        }
+
+                        if (canRestoreSoleLegacyOld && referencedOldAccount != null)
+                        {
+                            oldAccount = referencedOldAccount;
+                        }
+                        else if (canCleanOrphanWithoutTouchingOld)
+                        {
+                            await ValidateChildAccountHasNoDownstreamActivityAsync(
+                                context, newAccount, siblingVouchers, allRenewalVoucherIds, oldAccount: null);
+
+                            await ReverseSavingInterestTransfersAsync(context, allRenewalVoucherNos);
+
+                            var orphanTxs = await context.FdTransactions
+                                .Where(t => t.FdAccountID == newAccount.FdAccountID)
+                                .ToListAsync();
+                            if (orphanTxs.Any())
+                            {
+                                context.FdTransactions.RemoveRange(orphanTxs);
+                                await context.SaveChangesAsync();
+                            }
+
+                            var orphanAccruals = await context.FdInterestAccruals
+                                .Where(a => a.FdAccountID == newAccount.FdAccountID && allRenewalVoucherIds.Contains(a.VoucherID))
+                                .ToListAsync();
+                            if (orphanAccruals.Any())
+                            {
+                                context.FdInterestAccruals.RemoveRange(orphanAccruals);
+                                await context.SaveChangesAsync();
+                            }
+
+                            var orphanMis = await context.FdMisPayouts
+                                .Where(m => m.FdAccountID == newAccount.FdAccountID && m.VoucherID.HasValue && allRenewalVoucherIds.Contains(m.VoucherID.Value))
+                                .ToListAsync();
+                            if (orphanMis.Any())
+                            {
+                                context.FdMisPayouts.RemoveRange(orphanMis);
+                                await context.SaveChangesAsync();
+                            }
+
+                            var orphanLogs = await context.FdAutoRenewalLogs
+                                .Where(l => (l.VoucherID.HasValue && allRenewalVoucherIds.Contains(l.VoucherID.Value)) ||
+                                            l.NewFdAccountID == newAccount.FdAccountID)
+                                .ToListAsync();
+                            if (orphanLogs.Any())
+                            {
+                                context.FdAutoRenewalLogs.RemoveRange(orphanLogs);
+                                await context.SaveChangesAsync();
+                            }
+
+                            var orphanVouchersToRemove = new List<Voucher>(siblingVouchers);
+                            if (deletePrimaryVoucherRecord) orphanVouchersToRemove.Add(primaryVoucher);
+                            await UnlinkAndRemoveVouchersAsync(context, orphanVouchersToRemove, result.DeletedVoucherNos);
+
+                            int orphanBranchId = newAccount.BranchID > 0 ? newAccount.BranchID : primaryVoucher.BranchID;
+                            result.IsOrphanDuplicateCleanup = true;
+                            result.NewAccountNo = newAccount.AccountNo;
+                            result.NewFdAccountId = newAccount.FdAccountID;
+                            result.OldAccountNo = referencedOldAccount?.AccountNo ?? extractedOldAccNo;
+                            result.OldFdAccountId = referencedOldAccount?.FdAccountID;
+
+                            context.FdAccounts.Remove(newAccount);
+                            await context.SaveChangesAsync();
+
+                            if (orphanBranchId > 0)
+                            {
+                                await SyncBranchFdSequenceAsync(context, orphanBranchId);
+                            }
+
+                            InvalidateHealCooldown();
+                            return result;
+                        }
+                    }
+                }
+            }
+
+            if (oldAccount == null || newAccount == null)
+            {
+                throw new InvalidOperationException(
+                    $"रिन्यूअल व्हाउचर ({primaryVoucher.VoucherNo}) साठी मूळ व नवीन मुदत ठेव खात्याचा संपूर्ण डेटाबेस दुवा (FdTransactions / FdAutoRenewalLogs / ParentFdAccountID) सापडला नाही. अपूर्ण साखळीवर रोलबॅक करता येत नाही.");
             }
 
             await ValidateRenewalRollbackGuardsAsync(context, oldAccount, newAccount, siblingVouchers, allRenewalVoucherIds);

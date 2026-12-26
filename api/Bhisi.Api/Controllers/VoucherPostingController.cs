@@ -531,6 +531,37 @@ namespace Bhisi.Api.Controllers
                 // Expand selection to include paired IBT / dual-voucher siblings so pairs never end up half-approved
                 var expandedIds = await Helpers.IbtLedgerHelper.ExpandIbtSiblingIdsAsync(_context, seedVouchers.Select(v => v.VoucherID));
 
+                // Also expand legacy pre-RelatedVoucherID FD PrincipalOnly renewal pairs (JV-FD-REN-* / JV-FD-AUTOREN-* + JV-FD-INT-* / PAY-FD-INT-*)
+                var fdRenSeeds = seedVouchers
+                    .Where(v => Helpers.FdRenewalRollbackHelper.IsRenewalVoucherNo(v.VoucherNo))
+                    .ToList();
+                if (fdRenSeeds.Count > 0)
+                {
+                    foreach (var seed in fdRenSeeds)
+                    {
+                        string suffix = Helpers.FdRenewalRollbackHelper.ExtractAccountSuffixFromRenewalVoucherNo(seed.VoucherNo);
+                        if (string.IsNullOrWhiteSpace(suffix)) continue;
+
+                        string[] pairNos =
+                        {
+                            $"JV-FD-REN-{suffix}",
+                            $"JV-FD-AUTOREN-{suffix}",
+                            $"JV-FD-INT-{suffix}",
+                            $"PAY-FD-INT-{suffix}"
+                        };
+                        DateTime seedDay = seed.VoucherDate.Date;
+                        DateTime nextDay = seedDay.AddDays(1);
+                        var pairedIds = await _context.Vouchers
+                            .AsNoTracking()
+                            .Where(v => v.Status == "Approved" &&
+                                        v.VoucherDate >= seedDay && v.VoucherDate < nextDay &&
+                                        pairNos.Contains(v.VoucherNo))
+                            .Select(v => v.VoucherID)
+                            .ToListAsync();
+                        foreach (int pid in pairedIds) expandedIds.Add(pid);
+                    }
+                }
+
                 var vouchers = await _context.Vouchers
                     .Include(v => v.VoucherDetails)
                     .Where(v => expandedIds.Contains(v.VoucherID) && v.Status == "Approved")

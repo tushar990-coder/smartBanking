@@ -8954,6 +8954,43 @@ BEGIN
 END
 GO
 
+-- ========================================================================
+-- FD Renewal Duplicate Prevention Index & FdTransactions Dedup (v2.6.103)
+-- ========================================================================
+IF OBJECT_ID(N'dbo.FdAccounts', N'U') IS NOT NULL
+   AND COL_LENGTH(N'dbo.FdAccounts', N'ParentFdAccountID') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_FdAccounts_ParentFdAccountID' AND object_id = OBJECT_ID(N'dbo.FdAccounts'))
+   AND NOT EXISTS (
+       SELECT 1 FROM [dbo].[FdAccounts]
+       WHERE [ParentFdAccountID] IS NOT NULL
+       GROUP BY [ParentFdAccountID]
+       HAVING COUNT(*) > 1
+   )
+BEGIN
+    SET QUOTED_IDENTIFIER ON;
+    SET ANSI_NULLS ON;
+    EXEC(N'CREATE UNIQUE NONCLUSTERED INDEX [UX_FdAccounts_ParentFdAccountID] ON [dbo].[FdAccounts] ([ParentFdAccountID]) WHERE [ParentFdAccountID] IS NOT NULL;');
+    PRINT '-> Created filtered unique index [UX_FdAccounts_ParentFdAccountID] on [dbo].[FdAccounts].';
+END
+GO
+
+IF OBJECT_ID(N'dbo.FdTransactions', N'U') IS NOT NULL
+BEGIN
+    ;WITH DupFdTx AS (
+        SELECT [FdTransactionID],
+               ROW_NUMBER() OVER (
+                   PARTITION BY [FdAccountID], [VoucherID], [TransactionType], [DebitCredit], [Amount]
+                   ORDER BY [FdTransactionID] ASC
+               ) AS rn
+        FROM [dbo].[FdTransactions]
+        WHERE [VoucherID] > 0
+          AND [TransactionType] IN ('Opening', 'Renewal', 'Interest Payout', 'Payout', 'Premature_Close')
+    )
+    DELETE FROM DupFdTx WHERE rn > 1;
+    PRINT '-> Deduplicated exact duplicate [dbo].[FdTransactions] rows.';
+END
+GO
+
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';
 PRINT '========================================================================';
 GO

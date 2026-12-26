@@ -44,6 +44,7 @@ import {
 } from './utils/themeUtils';
 import toast from 'react-hot-toast';
 import { resolveReportDocumentTitle } from './utils/reportTabTitles';
+import { openAuthenticatedChildTab } from './utils/authStorage';
 const CustomerMaster = React.lazy(() => import('./components/CustomerMaster'));
 const CustomerBulkEntry = React.lazy(() => import('./components/CustomerBulkEntry'));
 const MemberMaster = React.lazy(() => import('./components/MemberMaster'));
@@ -78,6 +79,8 @@ const PigmyDashboard = React.lazy(() => import('./components/PigmyDashboard'));
 const SharesDashboard = React.lazy(() => import('./components/SharesDashboard'));
 const VoucherDashboard = React.lazy(() => import('./components/VoucherDashboard'));
 const ReportDashboard = React.lazy(() => import('./components/ReportDashboard'));
+const ReportBuilderStudio = React.lazy(() => import('./components/reportBuilder/ReportBuilderStudio'));
+const CustomReportRunner = React.lazy(() => import('./components/reportBuilder/CustomReportRunner'));
 const TrialBalance = React.lazy(() => import('./components/TrialBalance'));
 const TrialBalanceNamunaN = React.lazy(() => import('./components/TrialBalanceNamunaN'));
 const ProfitAndLoss = React.lazy(() => import('./components/ProfitAndLoss'));
@@ -513,6 +516,8 @@ function App() {
     'share-certificate-report': '/reports/share-certificate',
     'j-namuna-report': '/reports/member-list',
     'opening-balance-report-view': '/reports/opening-balance-report',
+    'report-builder': '/reports/custom-builder',
+    'custom-report-runner': '/reports/custom-runner',
 
     // Utilities & System Settings
     'interest-calculator': '/utilities/interest-calculator',
@@ -1052,7 +1057,16 @@ function App() {
           {activeTab === 'todays-tasks' && <TodaysTasksDashboard onNavigate={handleNavigate} showLoginModal={false} onClose={() => handleNavigate('dashboard')} />}
           {(activeTab === 'member-360' || activeTab === 'customer-360' || activeTab === 'khatedar-360') && <Member360Dashboard onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
           {activeTab === 'committee' && <CommitteeMaster onClose={() => handleNavigate('dashboard')} />}
-          {activeTab === 'audit-compliance' && <CoOpAuditComplianceMaster onClose={() => handleNavigate('dashboard')} />}
+          {activeTab === 'audit-compliance' && (
+            <CoOpAuditComplianceMaster
+              initialReportType={
+                new URLSearchParams(window.location.search).get('reportType') === 'cd-ratio'
+                  ? 'cd-ratio'
+                  : 'swanidhi'
+              }
+              onClose={() => handleNavigate('reports')}
+            />
+          )}
         
         {/* Vouchers & Accounting */}
         {activeTab === 'vouchers' && <VoucherDashboard onNavigate={handleNavigate} />}
@@ -1136,7 +1150,7 @@ function App() {
         {(activeTab === 'day-end' || activeTab === 'eod-dashboard') && <DayEndDashboard onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
 
         {/* NPA Module Screens */}
-        {activeTab === 'npa-dashboard' && <NpaDashboard onNavigate={handleNavigate} />}
+        {activeTab === 'npa-dashboard' && <NpaDashboard onNavigate={handleNavigate} onClose={() => handleNavigate('dashboard')} />}
         {activeTab === 'npa-config' && <NpaConfigMaster onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('dashboard')} />}
         {activeTab === 'npa-statement' && <NpaStatementReport onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('reports')} />}
         {activeTab === 'collateral-compliance' && <CollateralComplianceTracker onBack={() => handleNavigate('npa-dashboard')} onClose={() => handleNavigate('dashboard')} />}
@@ -1309,6 +1323,28 @@ function App() {
         {activeTab === 'audit-logs' && <AuditLogReport onClose={() => handleNavigate('reports')} />}
         {activeTab === 'opening-balance-report-view' && (
           <OpeningBalanceReportsMaster onClose={() => handleNavigate('opening-balance')} />
+        )}
+        {activeTab === 'report-builder' && (
+          <ReportBuilderStudio
+            initialTemplateId={
+              Number(new URLSearchParams(window.location.search).get('templateId')) || null
+            }
+            onOpenRunner={(tplId) => {
+              const url = `/?tab=custom-report-runner&templateId=${tplId}&standalone=1`;
+              const win = openAuthenticatedChildTab(url);
+              if (!win) handleNavigate('custom-report-runner', { templateId: String(tplId) });
+            }}
+            onClose={() => handleNavigate('reports')}
+          />
+        )}
+        {activeTab === 'custom-report-runner' && (
+          <CustomReportRunner
+            templateId={
+              Number(new URLSearchParams(window.location.search).get('templateId')) || null
+            }
+            onEdit={(tplId) => handleNavigate('report-builder', { templateId: String(tplId) })}
+            onClose={() => handleNavigate('reports')}
+          />
         )}
 
         {/* Utilities */}

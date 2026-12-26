@@ -24,6 +24,7 @@ import {
   ShieldCheck, 
   FileSpreadsheet, 
   FileCheck,
+  Sparkles,
   Database,
   Settings, 
   UserCog,
@@ -914,8 +915,11 @@ export default function Sidebar({
         </button>
 
         <button 
-          onClick={() => handleNavigate('audit-compliance')}
-          title="सहकार ऑडीट व कम्प्लायन्स"
+          onClick={() => {
+            const win = openAuthenticatedChildTab('/?tab=audit-compliance&reportType=cd-ratio&standalone=1');
+            if (!win) handleNavigate('audit-compliance', { reportType: 'cd-ratio' });
+          }}
+          title="सहकार ऑडीट व कम्प्लायन्स (सी.डी. रेशो व स्वनिधी)"
           className={getItemClass(activeTab === 'audit-compliance')}
         >
           <ShieldCheck size={16} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${activeTab === 'audit-compliance' ? 'text-[#9A3412]' : 'text-[#8C5E4F] group-hover:text-[#B45309]'}`} />
@@ -993,6 +997,20 @@ export default function Sidebar({
               <span className="ml-1 px-1.5 py-0.2 text-[9px] bg-gradient-to-r from-[#9A3412] to-[#D97706] text-white font-extrabold rounded-full uppercase tracking-tight shadow-xs">मुख्य</span>
             </div>
           )}
+        </button>
+
+        {/* Custom Drag & Drop Report Builder Shortcut */}
+        <button
+          onClick={() => handleNavigate('report-builder')}
+          title="कस्टम रिपोर्ट बिल्डर (Drag & Drop)"
+          className={`w-full flex items-center ${isSidebarOpen ? 'px-2.5 justify-start' : 'px-0 justify-center'} py-1 rounded-lg text-[11.5px] leading-snug transition-all duration-150 border cursor-pointer mt-0.5 ${
+            activeTab === 'report-builder'
+              ? 'bg-gradient-to-r from-[#5A1A14] via-[#7C2418] to-[#B44814] text-white font-bold shadow-sm border-amber-400'
+              : 'bg-purple-50/70 hover:bg-purple-100/80 text-purple-900 font-bold border-purple-200/80'
+          }`}
+        >
+          <Sparkles size={15} className={`${isSidebarOpen ? 'mr-2' : ''} shrink-0 ${activeTab === 'report-builder' ? 'text-amber-200' : 'text-purple-700'}`} />
+          {isSidebarOpen && <span className="truncate">कस्टम रिपोर्ट बिल्डर</span>}
         </button>
 
         {/* ========================================================================= */}

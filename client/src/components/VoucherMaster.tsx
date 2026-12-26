@@ -147,10 +147,26 @@ interface VoucherMasterProps {
   onClose?: () => void;
 }
 
+const VOUCHER_META_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedSavingControlLedgers: { ts: number; ids: number[] } | null = null;
+let cachedLoanChargeLedgers: { ts: number; loanLedgerIds: number[]; incomeLedgers: any[] } | null = null;
+
 export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProps = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const [ledgers, setLedgers] = useState<Ledger[]>(() => getCachedMasterData<Ledger[]>('/api/Ledgers') || []);
+  const ledgersRef = useRef<Ledger[]>(ledgers);
+  useEffect(() => {
+    ledgersRef.current = ledgers;
+  }, [ledgers]);
   const [customers, setCustomers] = useState<Customer[]>(() => getCachedMasterData<Customer[]>('/api/Customers') || []);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [branches, setBranches] = useState<any[]>(() => getCachedMasterData<any[]>('/api/Branches') || []);
@@ -352,8 +368,12 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
     if (!isPassing) {
       fetchNextVoucherNo(voucherType, selectedBranchId);
     }
-    fetchBranches();
-    fetchLedgers();
+    if (branches.length === 0) {
+      fetchBranches();
+    }
+    if (ledgers.length === 0) {
+      fetchLedgers();
+    }
     fetchSavingControlLedgers();
     fetchLoanChargeLedgers();
   }, []);
@@ -481,7 +501,8 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
     try {
       const response = await fetch(BRANCH_API);
       if (response.ok) {
-        setBranches(await response.json());
+        const data = await response.json();
+        if (isMountedRef.current) setBranches(data);
       }
     } catch (err) {
       console.error(err);
@@ -550,6 +571,7 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
       const res = await fetch(`${API_URL}/next-number?type=${type}&branchId=${branchId}`);
       if (res.ok) {
         const text = await res.text();
+        if (!isMountedRef.current) return;
         try {
           const data = JSON.parse(text);
           setVoucherNo(typeof data === 'string' ? data : (data.nextNumber || data.voucherNo || text));
@@ -559,7 +581,7 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
       }
     } catch (e) {
       console.error('Failed to get next voucher number', e);
-      setVoucherNo('AUTO');
+      if (isMountedRef.current) setVoucherNo('AUTO');
     }
   };
 
@@ -568,7 +590,7 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
       const response = await fetch(LEDGER_API);
       if (response.ok) {
         const data = await response.json();
-        setLedgers(data);
+        if (isMountedRef.current) setLedgers(data);
         return data;
       }
     } catch (err) {
@@ -593,6 +615,10 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
   };
 
   const fetchSavingControlLedgers = async () => {
+    if (cachedSavingControlLedgers && Date.now() - cachedSavingControlLedgers.ts < VOUCHER_META_CACHE_TTL_MS) {
+      if (isMountedRef.current) setSavingControlLedgerIds(cachedSavingControlLedgers.ids);
+      return;
+    }
     try {
       const response = await fetch(`${API_URL}/saving-control-ledgers`);
       if (response.ok) {
@@ -603,7 +629,8 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
         const ids = rawList
           .map((x: any) => Number(typeof x === 'object' ? (x?.ledgerID ?? x?.LedgerID ?? 0) : x))
           .filter((id: number) => id > 0);
-        setSavingControlLedgerIds(ids);
+        cachedSavingControlLedgers = { ts: Date.now(), ids };
+        if (isMountedRef.current) setSavingControlLedgerIds(ids);
       }
     } catch (err) {
       console.error('Failed to fetch saving control ledgers', err);
@@ -626,13 +653,26 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
   };
 
   const fetchLoanChargeLedgers = async () => {
+    if (cachedLoanChargeLedgers && Date.now() - cachedLoanChargeLedgers.ts < VOUCHER_META_CACHE_TTL_MS) {
+      if (isMountedRef.current) {
+        setLoanChargeControlLedgerIds(cachedLoanChargeLedgers.loanLedgerIds);
+        setDynamicIncomeLedgers(cachedLoanChargeLedgers.incomeLedgers);
+      }
+      return;
+    }
     try {
       const response = await fetch(`${API_URL}/loan-charge-ledgers`);
       if (response.ok) {
         const data = await response.json();
-        const lIds = Array.isArray(data?.loanLedgerIds) ? data.loanLedgerIds : [];
-        setLoanChargeControlLedgerIds(lIds.map((x: any) => Number(x)).filter((id: number) => id > 0));
-        setDynamicIncomeLedgers(Array.isArray(data?.incomeLedgers) ? data.incomeLedgers : []);
+        const lIds = (Array.isArray(data?.loanLedgerIds) ? data.loanLedgerIds : [])
+          .map((x: any) => Number(x))
+          .filter((id: number) => id > 0);
+        const inc = Array.isArray(data?.incomeLedgers) ? data.incomeLedgers : [];
+        cachedLoanChargeLedgers = { ts: Date.now(), loanLedgerIds: lIds, incomeLedgers: inc };
+        if (isMountedRef.current) {
+          setLoanChargeControlLedgerIds(lIds);
+          setDynamicIncomeLedgers(inc);
+        }
       }
     } catch (err) {
       console.error('Failed to fetch loan charge ledgers', err);
@@ -1146,22 +1186,12 @@ export default function VoucherMaster({ onNavigate, onClose }: VoucherMasterProp
       if (effDate) qs.set('asOfDate', effDate);
       const infoUrl = `/api/Ledgers/${ledgerId}/info${qs.toString() ? `?${qs.toString()}` : ''}`;
 
-      const [infoSettled, ledgerSettled] = await Promise.allSettled([
-        fetch(infoUrl),
-        fetch(`/api/Ledgers/${ledgerId}`)
-      ]);
+      const infoRes = await fetch(infoUrl);
+      if (!infoRes.ok) return;
+      const infoData: any = await infoRes.json();
+      const ledgerData: any = ledgersRef.current.find(l => l.ledgerID === ledgerId) || null;
 
-      let infoData: any = null;
-      if (infoSettled.status === 'fulfilled' && infoSettled.value.ok) {
-        infoData = await infoSettled.value.json();
-      }
-
-      let ledgerData: any = null;
-      if (ledgerSettled.status === 'fulfilled' && ledgerSettled.value.ok) {
-        ledgerData = await ledgerSettled.value.json();
-      }
-
-      if (!infoData && !ledgerData) return;
+      if (!infoData || !isMountedRef.current) return;
 
       setDetails(prev => {
         const targetIdx = rowId

@@ -23,13 +23,13 @@ namespace Bhisi.Api.Services
         public const string ColDividerColor = "#1E293B";
         public const string GroupTopBorderColor = "#1E293B";
         public const string GroupBottomBorderColor = "#475569";
-        public const string DetailHairlineColor = "#CBD5E1";
+        public const string DetailHairlineColor = "#94A3B8";
         public const string TotalInnerBorderColor = "#64748B";
 
         public const float OuterBorderW = 1.2f;
         public const float CenterDividerW = 1.6f;
-        public const float ColDividerW = 0.75f;
-        public const float DetailHairlineW = 0.35f;
+        public const float ColDividerW = 0.85f;
+        public const float DetailHairlineW = 0.60f;
 
         public const string TitleBadgeBg = "#F1F5F9";
         public const string SuperHeaderBg = "#E2E8F0";
@@ -101,7 +101,9 @@ namespace Bhisi.Api.Services
             string topColor = OuterBorderColor,
             string? bg = null,
             float padH = 3f,
-            float padV = 2f)
+            float padV = 2f,
+            float rightWidth = 0f,
+            string rightColor = ColDividerColor)
         {
             IContainer root = string.IsNullOrEmpty(bg) ? cell : cell.Background(bg);
             root.Layers(layers =>
@@ -123,6 +125,10 @@ namespace Bhisi.Api.Services
                 if (leftWidth > 0f)
                 {
                     layers.Layer().BorderLeft(leftWidth).BorderColor(leftColor);
+                }
+                if (rightWidth > 0f)
+                {
+                    layers.Layer().BorderRight(rightWidth).BorderColor(rightColor);
                 }
             });
         }

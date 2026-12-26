@@ -11,6 +11,7 @@ import {
   UnauthorizedPdfError,
   buildCleanAddressLine,
   formatDateDmy,
+  formatShortAccountNo,
   getPdfAuthHeaders,
   parsePaperPreset,
   postQuestPdfBlob,
@@ -161,6 +162,7 @@ export default function NpaRegister({ onClose }: NpaRegisterProps = {}) {
     return (
       (item.name || '').toLowerCase().includes(term) ||
       (item.accountNo || '').toLowerCase().includes(term) ||
+      formatShortAccountNo(item.accountNo).toLowerCase().includes(term) ||
       (item.legacyAccountNumber || '').toLowerCase().includes(term) ||
       (item.memberCode || '').toLowerCase().includes(term) ||
       (item.loanType || '').toLowerCase().includes(term)
@@ -203,7 +205,9 @@ export default function NpaRegister({ onClose }: NpaRegisterProps = {}) {
           if (list.length === 0) return;
           pdfRows.push({ rowKind: 'group-header', groupTitle: `${cat.title} (${list.length} खाती)`, cells: [] });
           list.forEach((r) => {
-            const acc = r.legacyAccountNumber ? `${r.accountNo} [${r.legacyAccountNumber}]` : r.accountNo;
+            const shortAcc = formatShortAccountNo(r.accountNo);
+            const legacy = (r.legacyAccountNumber || '').trim();
+            const acc = legacy ? `${shortAcc} (${legacy})` : shortAcc;
             pdfRows.push({
               rowKind: 'data',
               cells: [
@@ -267,18 +271,18 @@ export default function NpaRegister({ onClose }: NpaRegisterProps = {}) {
             { label: 'एकूण तरतूद (BDDR + OIR)', value: `₹ ${fmtCurrency(totals.totalProv)}` }
           ],
           columns: [
-            { header: 'अ.क्र.', widthWeight: 0.44, align: 'center', isNumeric: true },
-            { header: 'खाते क्र.', widthWeight: 1.25, align: 'center', isNumeric: true },
-            { header: 'सभासदाचे नाव', widthWeight: 1.9, align: 'left', isNumeric: false },
-            { header: 'कर्ज प्रकार', widthWeight: 1.15, align: 'left', isNumeric: false },
-            { header: 'NPA दि.', widthWeight: 0.85, align: 'center', isNumeric: true },
-            { header: 'मुद्दल बाकी ₹', widthWeight: 1.0, align: 'right', isNumeric: true },
-            { header: 'येणे व्याज ₹', widthWeight: 0.9, align: 'right', isNumeric: true },
-            { header: 'थकबाकी ₹', widthWeight: 0.92, align: 'right', isNumeric: true },
-            { header: 'दर %', widthWeight: 0.55, align: 'center', isNumeric: true },
-            { header: 'BDDR ₹', widthWeight: 0.92, align: 'right', isNumeric: true },
-            { header: 'OIR ₹', widthWeight: 0.85, align: 'right', isNumeric: true },
-            { header: 'एकूण तरतूद ₹', widthWeight: 1.0, align: 'right', isNumeric: true }
+            { header: 'अ.क्र.', widthWeight: 0.42, align: 'center', isNumeric: true },
+            { header: 'खाते क्र. (जुना)', widthWeight: 1.20, align: 'center', isNumeric: true },
+            { header: 'सभासदाचे नाव', widthWeight: 1.85, align: 'left', isNumeric: false },
+            { header: 'कर्ज प्रकार', widthWeight: 0.95, align: 'left', isNumeric: false },
+            { header: 'NPA दि.', widthWeight: 0.92, align: 'center', isNumeric: true },
+            { header: 'मुद्दल बाकी ₹', widthWeight: 1.05, align: 'right', isNumeric: true },
+            { header: 'येणे व्याज ₹', widthWeight: 0.88, align: 'right', isNumeric: true },
+            { header: 'थकबाकी ₹', widthWeight: 1.02, align: 'right', isNumeric: true },
+            { header: 'दर %', widthWeight: 0.50, align: 'center', isNumeric: true },
+            { header: 'BDDR ₹', widthWeight: 0.96, align: 'right', isNumeric: true },
+            { header: 'OIR ₹', widthWeight: 0.82, align: 'right', isNumeric: true },
+            { header: 'एकूण तरतूद ₹', widthWeight: 1.05, align: 'right', isNumeric: true }
           ],
           rows: pdfRows,
           emptyMessage: 'निवडलेल्या तारखेअखेर व प्रवर्गात NPA खाती आढळली नाहीत.',
@@ -286,7 +290,9 @@ export default function NpaRegister({ onClose }: NpaRegisterProps = {}) {
           signatureMode: 'statutory-auditor',
           footerLeftText: `NPA तरतूद रजिस्टर | दिनांक ${formatDateDmy(asOfDate)} अखेर`,
           format,
-          orientation
+          orientation,
+          singleLineRows: false,
+          fontSizeBoost: 1.8
         };
 
         const blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);

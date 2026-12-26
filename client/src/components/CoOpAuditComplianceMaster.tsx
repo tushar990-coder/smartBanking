@@ -1,10 +1,20 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import axios from 'axios';
 import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
-import { Search, Settings, X } from 'lucide-react';
+import { Settings, X } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
-import CbsReportLayout, { formatDisplayDate } from './common/CbsReportLayout';
+import CbsQuestPdfReportViewer from './common/CbsQuestPdfReportViewer';
+import CbsDateInput from './common/CbsDateInput';
+import {
+  CbsPaperPreset,
+  UnauthorizedPdfError,
+  buildCleanAddressLine,
+  formatDateDmy,
+  parsePaperPreset,
+  postQuestPdfBlob
+} from '../utils/cbsPdfReportUtils';
+import { getBusinessDateStr } from '../utils/businessDateUtils';
 import { useAuth } from '../context/AuthContext';
 import { getEffectiveBranchId, getLockedBranchId, isHeadOfficeUser } from '../utils/branchAccess';
 
@@ -86,7 +96,19 @@ const formatInr = (val: number | undefined | null) => {
   return num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
-export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () => void } = {}) {
+const toMarathiDigits = (val: string | number | null | undefined, enabled: boolean): string => {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (!enabled) return s;
+  return s.replace(/[0-9]/g, (d) => String.fromCharCode(0x0966 + Number(d)));
+};
+
+export default function CoOpAuditComplianceMaster({
+  onClose,
+  initialReportType
+}: {
+  onClose?: () => void;
+  initialReportType?: 'swanidhi' | 'cd-ratio';
+} = {}) {
   const { user, globalBranchId } = useAuth();
   const isHOUser = isHeadOfficeUser(user);
   const lockedBranchId = getLockedBranchId(user);
@@ -97,9 +119,40 @@ export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () =>
   const [selectedBranchId, setSelectedBranchId] = useState<string>(
     effectiveBranch === null || effectiveBranch === 'all' ? 'all' : String(effectiveBranch)
   );
-  const [asOnDate, setAsOnDate] = useState<string>(getDefaultBusinessDate);
-  const [reportType, setReportType] = useState<'swanidhi' | 'cd-ratio'>('swanidhi');
+  const [asOnDate, setAsOnDate] = useState<string>(() => {
+    const biz = getBusinessDateStr(user?.businessDate);
+    return biz || getDefaultBusinessDate();
+  });
+  const [reportType, setReportType] = useState<'swanidhi' | 'cd-ratio'>(() => {
+    if (initialReportType === 'cd-ratio' || initialReportType === 'swanidhi') return initialReportType;
+    try {
+      const q = new URLSearchParams(window.location.search).get('reportType');
+      if (q === 'cd-ratio') return 'cd-ratio';
+      if (q === 'swanidhi') return 'swanidhi';
+    } catch {
+      // ignore URL errors
+    }
+    return 'swanidhi';
+  });
+  const [paperPreset, setPaperPreset] = useState<CbsPaperPreset>('a4-portrait');
+  const [marathiDigits, setMarathiDigits] = useState<boolean>(true);
   const [loading, setLoading] = useState(true);
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfBlobUrlRef = useRef<string | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+        pdfBlobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Clean Modal (Keep main report screen clutter-free)
   const [showMappingModal, setShowMappingModal] = useState(false);
@@ -118,12 +171,30 @@ export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () =>
   const [cdRatioData, setCdRatioData] = useState<any>(null);
 
   useEffect(() => {
+    if (initialReportType === 'cd-ratio' || initialReportType === 'swanidhi') {
+      setReportType(initialReportType);
+    }
+  }, [initialReportType]);
+
+  useEffect(() => {
+    document.title =
+      reportType === 'cd-ratio'
+        ? 'सी.डी. रेशो व उपलब्ध निधी अहवाल | SMART BANKING'
+        : 'पोटनियम स्वनिधी व कर्जमर्यादा अहवाल | SMART BANKING';
+  }, [reportType]);
+
+  useEffect(() => {
     axios.get('/api/Branches')
-      .then(res => setBranches(Array.isArray(res.data) ? res.data : []))
-      .catch(() => setBranches([]));
+      .then(res => {
+        if (isMountedRef.current) setBranches(Array.isArray(res.data) ? res.data : []);
+      })
+      .catch(() => {
+        if (isMountedRef.current) setBranches([]);
+      });
 
     axios.get('/api/SansthaDetails')
       .then(res => {
+        if (!isMountedRef.current) return;
         if (Array.isArray(res.data) && res.data.length > 0) setSansthaDetail(res.data[0]);
         else if (res.data && typeof res.data === 'object') setSansthaDetail(res.data);
       })
@@ -159,13 +230,14 @@ export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () =>
     } catch (err) {
       console.error('Error loading Sahakar Audit data:', err);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) setLoading(false);
     }
   };
 
   const fetchMappings = async () => {
     try {
       const res = await axios.get('/api/AuditCompliance/Mappings');
+      if (!isMountedRef.current) return;
       setCategories(res.data.categories || []);
       setAllLedgers(res.data.allLedgers || []);
       const mappingMap: Record<string, number[]> = {};
@@ -185,7 +257,7 @@ export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () =>
   const fetchOwnedFunds = async () => {
     try {
       const res = await axios.get('/api/AuditCompliance/OwnedFunds', { params: queryParams });
-      setOwnedFundsData(res.data);
+      if (isMountedRef.current) setOwnedFundsData(res.data);
     } catch (err) {
       console.error('Error fetching owned funds:', err);
     }
@@ -194,7 +266,7 @@ export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () =>
   const fetchCdRatio = async () => {
     try {
       const res = await axios.get('/api/AuditCompliance/CdRatio', { params: queryParams });
-      setCdRatioData(res.data);
+      if (isMountedRef.current) setCdRatioData(res.data);
     } catch (err) {
       console.error('Error fetching CD ratio:', err);
     }
@@ -541,505 +613,368 @@ export default function CoOpAuditComplianceMaster({ onClose }: { onClose?: () =>
     }
   };
 
-  const renderLedgerTags = (catCode: string) => {
-    if (!showBreakdown || !ownedFundsData?.breakdown) return null;
-    const list = ownedFundsData.breakdown[catCode] || [];
-    if (list.length === 0) return null;
-    return (
-      <div className="mt-0.5 flex flex-wrap gap-1 print:hidden">
-        {list.map(item => (
-          <span
-            key={item.ledgerID}
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] border border-slate-200"
-          >
-            <span>{item.ledgerName}:</span>
-            <span className="font-bold text-slate-800">₹{formatInr(item.amount)}</span>
-          </span>
-        ))}
-      </div>
-    );
-  };
+  // Generate QuestPDF via unified TabularReport endpoint
+  const generateQuestPdf = useCallback(async () => {
+    if (!ownedFundsData) return;
+    setPdfLoading(true);
+    setPdfError(null);
+    try {
+      const fmtVal = (v: number | undefined | null) => toMarathiDigits(formatInr(v), marathiDigits);
+      const fmtNum = (s: string | number) => toMarathiDigits(s, marathiDigits);
+      const fmtDate = (d?: string | null) => toMarathiDigits(formatDateDmy(d), marathiDigits);
+      const { format, orientation } = parsePaperPreset(paperPreset);
 
-  // Unified Standard CBS Toolbar Controls (Clean & Compact)
-  const toolbarControls = (
+      const s = sansthaDetail || {};
+      const sansthaName = ownedFundsData.sansthaName || s.sansthaName || 'सहकारी पतसंस्था मर्या.';
+      const addressLine = ownedFundsData.sansthaAddress || buildCleanAddressLine(s);
+      const regNo = ownedFundsData.registrationNo || s.registrationNo || '-';
+      const regDate = s.registrationDate ? formatDateDmy(s.registrationDate) : '-';
+
+      const rows: Array<{ rowKind: string; groupTitle?: string; cells: string[] }> = [];
+      const pushBreakdown = (catCode: string) => {
+        if (!showBreakdown || !ownedFundsData.breakdown) return;
+        const list = ownedFundsData.breakdown[catCode] || [];
+        if (list.length === 0) return;
+        const summary = list.map((it) => `${it.ledgerName}: ₹${fmtVal(it.amount)}`).join('  |  ');
+        rows.push({
+          rowKind: 'data',
+          cells: ['', `↳ ${summary}`, '']
+        });
+      };
+
+      const isCd = reportType === 'cd-ratio';
+      let kpis: Array<{ label: string; value: string }> = [];
+      let closingBannerText = '';
+
+      if (isCd) {
+        kpis = [
+          { label: 'उपलब्ध निधी (ड)', value: `₹ ${fmtVal(computedCd.availableSwanidhi)}` },
+          { label: 'एकूण येणे कर्जे', value: `₹ ${fmtVal(computedCd.totalLoans)}` },
+          { label: 'एकूण ठेवी', value: `₹ ${fmtVal(computedCd.totalDeposits)}` },
+          { label: 'सी. डी. रेशो (%)', value: `${fmtNum(computedCd.cdRatioPercent.toFixed(2))} %` }
+        ];
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'भाग अ : वसुल भाग भांडवल व शेअर्स अनामत', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), 'वसुल भाग भांडवल', fmtVal(computed.paidUpCapital)] });
+        pushBreakdown('SHARE_CAPITAL');
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), '+ शेअर्स अनामत खाती असणारी रक्कम', fmtVal(computed.shareReserve)] });
+        pushBreakdown('SHARE_RESERVE');
+        rows.push({ rowKind: 'subtotal', cells: ['', 'एकूण : अ', fmtVal(computed.totalA)] });
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'भाग ब : अधिक करावयाचे निधी (+)', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), '+ राखीव निधी', fmtVal(computed.statutoryReserve)] });
+        pushBreakdown('STATUTORY_RESERVE');
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), '+ इमारत निधी', fmtVal(computed.buildingFund)] });
+        pushBreakdown('BUILDING_FUND');
+        rows.push({ rowKind: 'data', cells: [fmtNum('3'), '+ लाभांश समिकरण निधी', fmtVal(computed.dividendEqFund)] });
+        pushBreakdown('DIVIDEND_EQ_FUND');
+        rows.push({ rowKind: 'data', cells: [fmtNum('4'), '+ गुंतवणुक अवमुल्यन निधी', fmtVal(computed.invDeprFund)] });
+        pushBreakdown('INVESTMENT_DEPR_FUND');
+        rows.push({ rowKind: 'data', cells: [fmtNum('5'), '+ उत्तम जिंदगीवर केलेली तरतुद', fmtVal(computed.standardAssetProvision)] });
+        pushBreakdown('STANDARD_ASSET_PROVISION');
+        rows.push({ rowKind: 'data', cells: [fmtNum('6'), '+ नफा विभागणीतुन निर्माण केलेले फ्री निधी', fmtVal(computed.otherFreeReserves)] });
+        pushBreakdown('OTHER_FREE_RESERVES');
+        rows.push({ rowKind: 'data', cells: [fmtNum('7'), '+ चालू वर्षातील नफा', fmtVal(computedCd.currentYearProfit)] });
+        pushBreakdown('CURRENT_YEAR_PROFIT');
+        rows.push({ rowKind: 'subtotal', cells: ['', 'एकूण : ब', fmtVal(computedCd.totalBWithProfit)] });
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'भाग क : वजा करावयाच्या बाबी (-)', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), '- संचित तोटे', fmtVal(computed.accumulatedLoss)] });
+        pushBreakdown('ACCUMULATED_LOSS');
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), '- कमी केलेली अनुत्पादक जिंदगींची तरतुद', fmtVal(computed.npaShortfall)] });
+        pushBreakdown('NPA_PROV_SHORTFALL');
+        rows.push({ rowKind: 'data', cells: [fmtNum('3'), '- कमी केलेली थकव्याज तरतुद', fmtVal(computed.overdueIntShortfall)] });
+        pushBreakdown('OVERDUE_INT_PROV_SHORTFALL');
+        rows.push({ rowKind: 'data', cells: [fmtNum('4'), '- कराव्या लागलेल्या मात्र न केलेल्या खर्चाच्या व इतर तरतुदी', fmtVal(computed.unmadeExpenseProv)] });
+        pushBreakdown('UNMADE_EXPENSE_PROVISIONS');
+        rows.push({ rowKind: 'data', cells: [fmtNum('5'), '- इतर संस्थांचे शेअर्समधील गुंतवणूक', fmtVal(computedCd.otherSocietySharesInv)] });
+        pushBreakdown('OTHER_SOCIETY_SHARES_INV');
+        rows.push({ rowKind: 'data', cells: [fmtNum('6'), '- स्थावर व जंगम जिंदगी (Fixed Assets)', fmtVal(computedCd.fixedAssets)] });
+        pushBreakdown('FIXED_ASSETS');
+        rows.push({ rowKind: 'data', cells: [fmtNum('7'), '- निधींची केलेली गुंतवणूक (राखीव / इमारत / इतर)', fmtVal(computedCd.reserveFundInvestments)] });
+        pushBreakdown('RESERVE_FUND_INVESTMENTS');
+        rows.push({ rowKind: 'subtotal', cells: ['', 'एकूण : क', fmtVal(computedCd.totalCForCd)] });
+
+        rows.push({
+          rowKind: 'grand-total',
+          cells: ['', 'कर्ज वाटपास उपलब्ध निधी (ड = अ + ब - क)', `₹ ${fmtVal(computedCd.availableSwanidhi)}`]
+        });
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'सी. डी. रेशो (Credit Deposit Ratio) व CASA परिगणना', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), 'ताळेबंदातील एकूण येणे कर्जे (Total Loans Outstanding)', fmtVal(computedCd.totalLoans)] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), 'वजा (-) कर्ज वाटपास उपलब्ध निधी (ड)', fmtVal(computedCd.availableSwanidhi)] });
+        rows.push({ rowKind: 'subtotal', cells: [fmtNum('3'), 'ठेवींमधून वाटप केलेले निव्वळ कर्ज (१ - २)', `₹ ${fmtVal(computedCd.effectiveNetLoans)}`] });
+        rows.push({
+          rowKind: 'data',
+          cells: [
+            fmtNum('4'),
+            `ताळेबंदातील एकूण ठेवी (बचत: ₹${fmtVal(computedCd.savingDeposits)} | मुदत: ₹${fmtVal(computedCd.fdDeposits)} | आवर्ती: ₹${fmtVal(computedCd.rdDeposits)} | पिग्मी: ₹${fmtVal(computedCd.pigmyDeposits)})`,
+            fmtVal(computedCd.totalDeposits)
+          ]
+        });
+        rows.push({
+          rowKind: 'grand-total',
+          cells: [
+            fmtNum('5'),
+            'सी. डी. रेशो (%) = ((एकूण कर्ज - उपलब्ध निधी) ÷ एकूण ठेवी) × १००',
+            `${fmtNum(computedCd.cdRatioPercent.toFixed(2))} %`
+          ]
+        });
+        rows.push({
+          rowKind: 'subtotal',
+          cells: [
+            fmtNum('6'),
+            'CASA ठेव प्रमाण (%) = (बचत ठेवी ÷ एकूण ठेवी) × १०० [आदर्श: ४०% ते ५०%]',
+            `${fmtNum(computedCd.casaPercent.toFixed(2))} %`
+          ]
+        });
+
+        const cdVerdict =
+          computedCd.cdStatus === 'over'
+            ? 'अतिउचल / Over-Trading (> ७०%)'
+            : computedCd.cdStatus === 'under'
+              ? 'निधी विनावापर / Under-Trading (< ६५%)'
+              : 'आदर्श व सुरक्षित प्रमाण (६५% ते ७०%)';
+        const casaVerdict =
+          computedCd.casaStatus === 'low'
+            ? 'कमी CASA (< ४०%)'
+            : computedCd.casaStatus === 'high'
+              ? 'उच्च CASA (> ५०%)'
+              : 'आदर्श CASA (४०% ते ५०%)';
+        closingBannerText = `सी. डी. रेशो: ${fmtNum(computedCd.cdRatioPercent.toFixed(2))}% — ${cdVerdict}   |   CASA: ${fmtNum(computedCd.casaPercent.toFixed(2))}% — ${casaVerdict}`;
+      } else {
+        const fv = Number(ownedFundsData.shareFaceValue || 100);
+        const sc = Number(ownedFundsData.totalShareCount ?? (fv > 0 ? Math.round((computed.paidUpCapital / fv) * 100) / 100 : 0));
+        const iv = Number(ownedFundsData.intrinsicShareValue ?? (sc > 0 ? Math.round((computed.netSwanidhi / sc) * 100) / 100 : 0));
+        const rv = Number(ownedFundsData.refundableShareValue ?? (sc > 0 ? Math.max(0, Math.min(fv, iv)) : fv));
+        const isBelow = sc > 0 && iv < fv;
+
+        kpis = [
+          { label: 'एकूण : अ', value: `₹ ${fmtVal(computed.totalA)}` },
+          { label: 'एकूण : ब', value: `₹ ${fmtVal(computed.totalB)}` },
+          { label: 'एकूण : क', value: `₹ ${fmtVal(computed.totalC)}` },
+          { label: 'एकूण स्वनिधी', value: `₹ ${fmtVal(computed.netSwanidhi)}` }
+        ];
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'भाग अ : वसुल भाग भांडवल व शेअर्स अनामत', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), 'वसुल भाग भांडवल', fmtVal(computed.paidUpCapital)] });
+        pushBreakdown('SHARE_CAPITAL');
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), '+ शेअर्स अनामत खाती असणारी रक्कम', fmtVal(computed.shareReserve)] });
+        pushBreakdown('SHARE_RESERVE');
+        rows.push({ rowKind: 'subtotal', cells: ['', 'एकूण : अ', fmtVal(computed.totalA)] });
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'भाग ब : अधिक करावयाचे निधी (+)', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), '+ राखीव निधी', fmtVal(computed.statutoryReserve)] });
+        pushBreakdown('STATUTORY_RESERVE');
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), '+ इमारत निधी', fmtVal(computed.buildingFund)] });
+        pushBreakdown('BUILDING_FUND');
+        rows.push({ rowKind: 'data', cells: [fmtNum('3'), '+ लाभांश समिकरण निधी', fmtVal(computed.dividendEqFund)] });
+        pushBreakdown('DIVIDEND_EQ_FUND');
+        rows.push({ rowKind: 'data', cells: [fmtNum('4'), '+ गुंतवणुक अवमुल्यन निधी', fmtVal(computed.invDeprFund)] });
+        pushBreakdown('INVESTMENT_DEPR_FUND');
+        rows.push({ rowKind: 'data', cells: [fmtNum('5'), '+ उत्तम जिंदगीवर केलेली तरतुद', fmtVal(computed.standardAssetProvision)] });
+        pushBreakdown('STANDARD_ASSET_PROVISION');
+        rows.push({ rowKind: 'data', cells: [fmtNum('6'), '+ नफा विभागणीतुन निर्माण केलेले फ्री निधी', fmtVal(computed.otherFreeReserves)] });
+        pushBreakdown('OTHER_FREE_RESERVES');
+        rows.push({ rowKind: 'subtotal', cells: ['', 'एकूण : ब', fmtVal(computed.totalB)] });
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'भाग क : वजा करावयाच्या बाबी (-)', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), '- संचित तोटे', fmtVal(computed.accumulatedLoss)] });
+        pushBreakdown('ACCUMULATED_LOSS');
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), '- कमी केलेली अनुत्पादक जिंदगींची तरतुद', fmtVal(computed.npaShortfall)] });
+        pushBreakdown('NPA_PROV_SHORTFALL');
+        rows.push({ rowKind: 'data', cells: [fmtNum('3'), '- कमी केलेली थकव्याज तरतुद', fmtVal(computed.overdueIntShortfall)] });
+        pushBreakdown('OVERDUE_INT_PROV_SHORTFALL');
+        rows.push({ rowKind: 'data', cells: [fmtNum('4'), '- कराव्या लागलेल्या मात्र न केलेल्या खर्चाच्या व इतर तरतुदी', fmtVal(computed.unmadeExpenseProv)] });
+        pushBreakdown('UNMADE_EXPENSE_PROVISIONS');
+        rows.push({ rowKind: 'subtotal', cells: ['', 'एकूण : क', fmtVal(computed.totalC)] });
+
+        rows.push({ rowKind: 'grand-total', cells: ['', 'एकूण स्वनिधी := (अ + ब - क)', `₹ ${fmtVal(computed.netSwanidhi)}`] });
+
+        rows.push({ rowKind: 'group-header', groupTitle: 'शेअरचे वास्तविक मूल्य व परतावा नियम', cells: [] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('1'), 'दर्शनी मूल्य (Face Value)', `₹ ${fmtVal(fv)}`] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('2'), 'एकूण भाग संख्या', fmtNum(sc.toLocaleString('en-IN'))] });
+        rows.push({ rowKind: 'data', cells: [fmtNum('3'), 'भागाचे वास्तविक मूल्य (Intrinsic Value)', `₹ ${fmtVal(iv)}`] });
+        rows.push({ rowKind: 'subtotal', cells: [fmtNum('4'), 'परतावा योग्य शेअर मूल्य', `₹ ${fmtVal(rv)}`] });
+
+        closingBannerText = isBelow
+          ? `भागाचे वास्तविक मूल्य (₹${fmtVal(iv)}) दर्शनी मूल्यापेक्षा कमी असल्याने परतावा वास्तविक मूल्याप्रमाणेच (₹${fmtVal(rv)}) करावा.`
+          : `परतावा योग्य शेअर मूल्य: ₹${fmtVal(rv)} (दर्शनी मूल्यानुसार सुरक्षित).`;
+      }
+
+      const payload = {
+        sansthaName,
+        addressLine,
+        regNo: fmtNum(regNo),
+        regDate: regDate !== '-' ? fmtNum(regDate) : '-',
+        branchName: resolvedBranchName,
+        reportTitle: isCd
+          ? 'सी.डी. रेशो व कर्ज वाटपासाठी उपलब्ध निधी अहवाल (परिपत्रक दि. २९.०४.२०१०)'
+          : 'पोटनियम मधील तरतुदीनुसार सभासदांची कर्जमर्यादा निश्चिती (स्वनिधी अहवाल)',
+        leftMetaLabel: isCd ? 'परिपत्रक' : 'नमुना',
+        leftMetaValue: isCd ? 'दि. २९/०४/२०१०' : 'पोटनियम स्वनिधी',
+        rightMetaLabel: 'दिनांक अखेर',
+        rightMetaValue: fmtDate(asOnDate),
+        kpis,
+        columns: [
+          { header: 'अ.क्र.', widthWeight: 0.55, align: 'center', isNumeric: true },
+          { header: 'तपशील (Particulars)', widthWeight: 5.2, align: 'left', isNumeric: false },
+          { header: 'रक्कम (₹)', widthWeight: 1.65, align: 'right', isNumeric: true }
+        ],
+        rows,
+        closingBannerText,
+        showTally: false,
+        signatureMode: 'statutory-auditor',
+        footerLeftText: `स्मार्ट बँकिंग — ${isCd ? 'सी.डी. रेशो अहवाल (परिपत्रक २०१०)' : 'स्वनिधी अहवाल (पोटनियम नमुना)'}`,
+        filePrefix: isCd ? 'CD_Ratio_Circular2010' : 'Swanidhi_Exposure_Limit',
+        format,
+        orientation,
+        singleLineRows: false,
+        fontSizeBoost: 0.5
+      };
+
+      const blob = await postQuestPdfBlob('/api/ReportPdf/TabularReport', payload, user?.token);
+      if (!isMountedRef.current) {
+        return;
+      }
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+      }
+      const nextUrl = URL.createObjectURL(blob);
+      pdfBlobUrlRef.current = nextUrl;
+      setPdfUrl(nextUrl);
+    } catch (err: any) {
+      if (!isMountedRef.current) return;
+      if (err instanceof UnauthorizedPdfError) {
+        setPdfError(err.message);
+      } else {
+        setPdfError(err?.message || 'PDF अहवाल तयार करताना त्रुटी आली.');
+      }
+    } finally {
+      if (isMountedRef.current) setPdfLoading(false);
+    }
+  }, [
+    ownedFundsData,
+    sansthaDetail,
+    reportType,
+    paperPreset,
+    marathiDigits,
+    showBreakdown,
+    computed,
+    computedCd,
+    resolvedBranchName,
+    asOnDate,
+    user?.token
+  ]);
+
+  useEffect(() => {
+    if (ownedFundsData && !loading) {
+      generateQuestPdf();
+    }
+  }, [ownedFundsData, cdRatioData, reportType, paperPreset, marathiDigits, showBreakdown, loading, generateQuestPdf]);
+
+  // Unified single-row compact QuestPDF toolbar controls
+  const viewerToolbarControls = (
     <>
       <select
         value={reportType}
         onChange={(e) => setReportType(e.target.value as 'swanidhi' | 'cd-ratio')}
-        className="px-2.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50/60 text-blue-950 text-xs font-bold focus:outline-none focus:ring-1 focus:ring-blue-500"
+        className="h-7 px-2 rounded bg-white text-slate-900 border border-white/40 text-[11px] font-bold focus:outline-none shrink-0"
       >
-        <option value="swanidhi">१. स्वनिधी अहवाल (पोटनियम नमुना)</option>
-        <option value="cd-ratio">२. C.D. रेशो व उपलब्ध निधी (परिपत्रक २०१०)</option>
+        <option value="cd-ratio">सी.डी. रेशो व उपलब्ध निधी (परिपत्रक २०१०)</option>
+        <option value="swanidhi">स्वनिधी अहवाल (पोटनियम नमुना)</option>
       </select>
 
       <select
         value={selectedBranchId}
         onChange={(e) => setSelectedBranchId(e.target.value)}
         disabled={!isHOUser && !!lockedBranchId}
-        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold disabled:bg-slate-100"
+        className="h-7 px-2 rounded bg-white text-slate-900 border border-white/40 text-[11px] font-semibold disabled:bg-slate-200 shrink-0"
       >
-        {isHOUser && <option value="all">सर्व शाखा</option>}
+        {isHOUser && <option value="all">सर्व शाखा (एकत्रित)</option>}
         {(isHOUser || !lockedBranchId
           ? branches
-          : branches.filter(b => Number(b.branchID) === Number(lockedBranchId))
-        ).map(b => (
+          : branches.filter((b) => Number(b.branchID) === Number(lockedBranchId))
+        ).map((b) => (
           <option key={b.branchID} value={String(b.branchID)}>
             {b.branchCode ? `${b.branchCode} - ` : ''}{b.branchName}
           </option>
         ))}
       </select>
 
-      <div className="flex items-center gap-1 border border-slate-300 rounded-lg px-2 py-1 bg-white">
-        <span className="text-[11px] font-semibold text-slate-500">दिनांक:</span>
-        <input
-          type="date"
+      <div className="flex items-center gap-1 shrink-0">
+        <span className="text-[10.5px] font-semibold text-white/90">दिनांक:</span>
+        <CbsDateInput
           value={asOnDate}
           onChange={(e) => setAsOnDate(e.target.value)}
-          className="text-xs font-bold text-slate-800 bg-transparent focus:outline-none"
+          className="h-7 px-1.5 rounded bg-white text-slate-900 border border-white/40 text-[11px] font-bold"
         />
       </div>
 
-      <button
-        type="button"
-        onClick={loadData}
-        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+      <select
+        value={paperPreset}
+        onChange={(e) => setPaperPreset(e.target.value as CbsPaperPreset)}
+        className="h-7 px-1.5 rounded bg-white text-slate-900 border border-white/40 text-[11px] font-semibold shrink-0"
       >
-        <Search className="w-3.5 h-3.5" />
-        <span>पहा</span>
-      </button>
+        <option value="a4-portrait">A4 पोर्ट्रेट</option>
+        <option value="a4-landscape">A4 लँडस्केप</option>
+        <option value="legal-landscape">Legal लँडस्केप</option>
+      </select>
+
+      <select
+        value={marathiDigits ? 'mr' : 'en'}
+        onChange={(e) => setMarathiDigits(e.target.value === 'mr')}
+        className="h-7 px-1.5 rounded bg-white text-slate-900 border border-white/40 text-[11px] font-semibold shrink-0"
+      >
+        <option value="mr">मराठी १,२,३</option>
+        <option value="en">English 1,2,3</option>
+      </select>
+
+      <label className="inline-flex items-center gap-1 px-1.5 h-7 rounded bg-white/15 border border-white/25 text-[11px] font-semibold text-white cursor-pointer select-none shrink-0">
+        <input
+          type="checkbox"
+          checked={showBreakdown}
+          onChange={(e) => setShowBreakdown(e.target.checked)}
+          className="rounded accent-amber-300"
+        />
+        <span>लेजर तपशील</span>
+      </label>
     </>
   );
 
-  const toolbarSecondRow = (
-    <div className="flex items-center justify-between flex-wrap gap-2 w-full">
-      <div className="flex items-center gap-2 flex-wrap">
-        <button
-          type="button"
-          onClick={() => {
-            setMappingSearchTerm('');
-            setShowMappingModal(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-        >
-          <Settings className="w-3.5 h-3.5 text-amber-700" />
-          <span>{reportType === 'cd-ratio' ? 'C.D. रेशो अतिरिक्त मॅपिंग' : 'स्वनिधी लेजर मॅपिंग'}</span>
-        </button>
-
-        <label className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-semibold text-slate-600 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={showBreakdown}
-            onChange={(e) => setShowBreakdown(e.target.checked)}
-            className="rounded border-slate-300"
-          />
-          <span>लेजर तपशील</span>
-        </label>
-      </div>
-
-      {reportType === 'cd-ratio' && !computedCd.isSwanidhiReady && (
-        <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 px-2.5 py-0.5 rounded-full">
-          ⚠️ स्वनिधी पूर्ण मॅप नाही — कृपया "लेजर मॅपिंग" तपासा
-        </span>
-      )}
-    </div>
+  const mappingButtonControl = (
+    <button
+      type="button"
+      onClick={() => {
+        setMappingSearchTerm('');
+        setShowMappingModal(true);
+      }}
+      className="h-7 px-2.5 rounded bg-white/95 hover:bg-amber-50 text-[#5A1A14] border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+      title={reportType === 'cd-ratio' ? 'C.D. रेशो अतिरिक्त मॅपिंग' : 'स्वनिधी लेजर मॅपिंग'}
+    >
+      <Settings className="w-3.5 h-3.5 text-amber-700" />
+      <span>लेजर मॅपिंग</span>
+    </button>
   );
 
-  const reportTitle = reportType === 'swanidhi'
-    ? 'पोटनियम मधील तरतुदीनुसार सभासदांची कर्जमर्यादा निश्चित करणेसाठी (स्वनिधी अहवाल)'
-    : 'सी.डी. रेशो व कर्ज वाटपासाठी उपलब्ध निधी अहवाल (परिपत्रक दि. २९.०४.२०१०)';
-
-  const reportSubtitle = reportType === 'swanidhi'
-    ? 'to decide the exposure limit of loans to be advancement / disbursement'
-    : 'मा.सहकार आयुक्त परिपत्रक क्र.सआ/लेप/१२१०/पतसंस्था/लेपवर्ग/४०१/कक्ष-१८ दि.२९.०४.२०१०';
+  const pdfFilename = `${reportType === 'cd-ratio' ? 'CD_Ratio_Circular2010' : 'Swanidhi_Exposure_Limit'}_${asOnDate}.pdf`;
 
   return (
     <>
-      <CbsReportLayout
-        onClose={onClose}
-        defaultPaperSize="a4-portrait"
-        allowPaperSizeToggle={true}
-        reportTitle={reportTitle}
-        reportSubtitle={reportSubtitle}
-        periodLabel="दिनांक अखेर:"
-        periodText={formatDisplayDate(asOnDate)}
-        branchName={resolvedBranchName}
-        sansthaInfo={sansthaDetail}
-        signatureTier="3-tier"
-        signatureTitles={[
-          { title: 'व्यवस्थापक / सचिव', subtitle: 'Manager / Secretary' },
-          { title: 'अध्यक्ष / चेअरमन', subtitle: 'Chairman' },
-          { title: 'विशेष लेखापरीक्षक / ऑडीटर', subtitle: 'Special Auditor' }
-        ]}
-        extraToolbarControls={toolbarControls}
-        toolbarSecondRow={toolbarSecondRow}
+      <CbsQuestPdfReportViewer
+        title={reportType === 'cd-ratio' ? 'सी.डी. रेशो व उपलब्ध निधी' : 'स्वनिधी अहवाल'}
+        pdfUrl={pdfUrl}
+        filename={pdfFilename}
+        loading={loading || pdfLoading}
+        loadingText={loading ? 'डेटा मोजत आहे...' : 'QuestPDF अहवाल तयार होत आहे...'}
+        error={pdfError}
+        onView={loadData}
         onExportExcel={handleExportExcel}
-        isLoading={loading}
-        hasData={!!ownedFundsData}
-      >
-        {ownedFundsData && reportType === 'swanidhi' && (
-          <table className="cbs-table w-full border-collapse border border-slate-800 text-[12.5px] text-black [&_th]:border [&_th]:border-slate-800 [&_th]:bg-slate-100 [&_th]:px-2.5 [&_th]:py-2 [&_th]:font-bold [&_td]:border [&_td]:border-slate-500 [&_td]:px-2.5 [&_td]:py-1.5">
-            <thead>
-              <tr>
-                <th className="w-14 text-center">अ.क्र.</th>
-                <th className="text-center">तपशिल</th>
-                <th className="w-48 text-center">रक्कम (₹)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td className="text-center font-semibold">१.</td>
-                <td>वसुल भाग भांडवल{renderLedgerTags('SHARE_CAPITAL')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.paidUpCapital)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>+ शेअर्स अनामत खाती असणारी रक्कम{renderLedgerTags('SHARE_RESERVE')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.shareReserve)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td className="text-center"></td>
-                <td>एकुण : अ</td>
-                <td className="text-right tabular-nums">{formatInr(computed.totalA)}</td>
-              </tr>
-
-              <tr className="font-bold bg-slate-100/80">
-                <td className="text-center"></td>
-                <td>अधिक करावयाचे निधी : (+)</td>
-                <td></td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">१</td>
-                <td>+ राखीव निधी{renderLedgerTags('STATUTORY_RESERVE')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.statutoryReserve)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>+ इमारत निधी{renderLedgerTags('BUILDING_FUND')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.buildingFund)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">३</td>
-                <td>+ लाभांश समिकरण निधी{renderLedgerTags('DIVIDEND_EQ_FUND')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.dividendEqFund)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">४</td>
-                <td>+ गुंतवणुक अवमुल्यन निधी{renderLedgerTags('INVESTMENT_DEPR_FUND')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.invDeprFund)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">५</td>
-                <td>+ उत्तम जिंदगीवर केलेली तरतुद{renderLedgerTags('STANDARD_ASSET_PROVISION')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.standardAssetProvision)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">६</td>
-                <td>+ नफा विभागणीतुन निर्माण केलेले परंतु कोणतीही बाहय देयता भागवणेसाठी नसणारे निधी{renderLedgerTags('OTHER_FREE_RESERVES')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.otherFreeReserves)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td className="text-center"></td>
-                <td>एकुण ब :</td>
-                <td className="text-right tabular-nums">{formatInr(computed.totalB)}</td>
-              </tr>
-
-              <tr className="font-bold bg-slate-100/80">
-                <td className="text-center"></td>
-                <td>वजा करावयाच्या बाबी:</td>
-                <td></td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">१</td>
-                <td>- संचित तोटे{renderLedgerTags('ACCUMULATED_LOSS')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.accumulatedLoss)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>- कमी केलेली अनुत्पादक जिंदगींची तरतुद{renderLedgerTags('NPA_PROV_SHORTFALL')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.npaShortfall)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">३</td>
-                <td>- कमी केलेली थकव्याज तरतुद{renderLedgerTags('OVERDUE_INT_PROV_SHORTFALL')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.overdueIntShortfall)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">४</td>
-                <td>- कराव्या लागलेल्या मात्र न केलेल्या खर्चाच्या तरतुदी व इतर तरतुदी{renderLedgerTags('UNMADE_EXPENSE_PROVISIONS')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.unmadeExpenseProv)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td className="text-center"></td>
-                <td>एकुण क :</td>
-                <td className="text-right tabular-nums">{formatInr(computed.totalC)}</td>
-              </tr>
-
-              <tr className="font-extrabold text-[13.5px] bg-emerald-50/70">
-                <td className="text-center"></td>
-                <td>एकुण स्वनिधी:= &nbsp;<span className="text-xs font-bold">(अ + ब - क)</span></td>
-                <td className="text-right tabular-nums">₹ {formatInr(computed.netSwanidhi)}</td>
-              </tr>
-            </tbody>
-          </table>
-        )}
-
-        {ownedFundsData && reportType === 'swanidhi' && (() => {
-          const fv = Number(ownedFundsData.shareFaceValue || 100);
-          const sc = Number(ownedFundsData.totalShareCount ?? (fv > 0 ? Math.round((computed.paidUpCapital / fv) * 100) / 100 : 0));
-          const iv = Number(ownedFundsData.intrinsicShareValue ?? (sc > 0 ? Math.round((computed.netSwanidhi / sc) * 100) / 100 : 0));
-          const rv = Number(ownedFundsData.refundableShareValue ?? (sc > 0 ? Math.max(0, Math.min(fv, iv)) : fv));
-          const isBelow = sc > 0 && iv < fv;
-          return (
-            <div className="mt-3 border border-slate-700 rounded bg-white text-[11.5px] text-black">
-              <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-600 font-extrabold">
-                शेअरचे वास्तविक मूल्य व परतावा नियम (Net Worth Valuation &amp; Share Refund Rule)
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-slate-400 border-b border-slate-400">
-                <div className="p-2">
-                  <div className="text-[10px] text-slate-600 font-semibold">दर्शनी मूल्य (Face Value)</div>
-                  <div className="font-extrabold tabular-nums">₹ {formatInr(fv)}</div>
-                </div>
-                <div className="p-2">
-                  <div className="text-[10px] text-slate-600 font-semibold">एकूण भाग संख्या</div>
-                  <div className="font-extrabold tabular-nums">{sc.toLocaleString('en-IN')}</div>
-                </div>
-                <div className="p-2">
-                  <div className="text-[10px] text-slate-600 font-semibold">भागाचे वास्तविक मूल्य</div>
-                  <div className={`font-extrabold tabular-nums ${isBelow ? 'text-rose-700' : 'text-emerald-800'}`}>
-                    ₹ {formatInr(iv)}
-                  </div>
-                </div>
-                <div className="p-2 bg-amber-50/60">
-                  <div className="text-[10px] text-slate-700 font-bold">परतावा योग्य शेअर मूल्य</div>
-                  <div className="font-black tabular-nums text-slate-900">₹ {formatInr(rv)}</div>
-                </div>
-              </div>
-              <div className="px-3 py-1.5 text-[10.5px] text-slate-700 space-y-0.5 leading-snug">
-                <div>
-                  • <strong>वैधानिक अट १:</strong> नेटवर्थ/स्वनिधीमध्ये झीज निधी (Depreciation Fund), संशयीत व बुडीत निधी (Bad &amp; Doubtful Debt Reserve) व भाग भांडवल परतफेड निधी (Share Redemption Fund) यांचा समावेश होत नाही; केवळ नफा वाटणीतून निर्माण झालेले फ्री रिझर्व्हच ग्राह्य धरले जातात.
-                </div>
-                <div>
-                  • <strong>वैधानिक अट २:</strong>{' '}
-                  {isBelow
-                    ? `सध्या भागाचे वास्तविक मूल्य (₹${formatInr(iv)}) हे दर्शनी मूल्यापेक्षा (₹${formatInr(fv)}) कमी असल्याने शेअर्स परतावा वास्तविक मूल्याप्रमाणेच (₹${formatInr(rv)}) करणे आवश्यक आहे.`
-                    : `भागाचे वास्तविक मूल्य (₹${formatInr(iv)}) दर्शनी मूल्यापेक्षा जास्त असले तरी शेअर्सची रक्कम परत करताना ती केवळ दर्शनी मूल्याप्रमाणेच (₹${formatInr(rv)}) करावी.`}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
-        {ownedFundsData && reportType === 'cd-ratio' && (
-          <table className="cbs-table w-full border-collapse border border-slate-800 text-[12px] text-black [&_th]:border [&_th]:border-slate-800 [&_th]:bg-slate-100 [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:font-bold [&_td]:border [&_td]:border-slate-500 [&_td]:px-2.5 [&_td]:py-1.5">
-            <thead>
-              <tr>
-                <th className="w-12 text-center">अ.क्र.</th>
-                <th className="text-center">तपशिल</th>
-                <th className="w-44 text-center">रक्कम (₹)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td className="text-center font-semibold">१.</td>
-                <td>वसुल भाग भांडवल{renderLedgerTags('SHARE_CAPITAL')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.paidUpCapital)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>+ शेअर्स अनामत खाती असणारी रक्कम{renderLedgerTags('SHARE_RESERVE')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.shareReserve)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td></td>
-                <td>एकुण : अ</td>
-                <td className="text-right tabular-nums">{formatInr(computed.totalA)}</td>
-              </tr>
-
-              <tr className="font-bold bg-slate-100/80">
-                <td></td>
-                <td>अधिक करावयाचे निधी : (+)</td>
-                <td></td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">१</td>
-                <td>+ राखीव निधी{renderLedgerTags('STATUTORY_RESERVE')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.statutoryReserve)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>+ इमारत निधी{renderLedgerTags('BUILDING_FUND')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.buildingFund)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">३</td>
-                <td>+ लाभांश समिकरण निधी{renderLedgerTags('DIVIDEND_EQ_FUND')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.dividendEqFund)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">४</td>
-                <td>+ गुंतवणुक अवमुल्यन निधी{renderLedgerTags('INVESTMENT_DEPR_FUND')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.invDeprFund)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">५</td>
-                <td>+ उत्तम जिंदगीवर केलेली तरतुद{renderLedgerTags('STANDARD_ASSET_PROVISION')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.standardAssetProvision)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">६</td>
-                <td>+ नफा विभागणीतुन निर्माण केलेले परंतु कोणतीही बाहय देयता भागवणेसाठी नसणारे निधी{renderLedgerTags('OTHER_FREE_RESERVES')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.otherFreeReserves)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">७</td>
-                <td>+ चालू वर्षातील नफा{renderLedgerTags('CURRENT_YEAR_PROFIT')}</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.currentYearProfit)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td></td>
-                <td>एकुण ब :</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.totalBWithProfit)}</td>
-              </tr>
-
-              <tr className="font-bold bg-slate-100/80">
-                <td></td>
-                <td>वजा करावयाच्या बाबी:</td>
-                <td></td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">१</td>
-                <td>- संचित तोटे{renderLedgerTags('ACCUMULATED_LOSS')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.accumulatedLoss)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>- कमी केलेली अनुत्पादक जिंदगींची तरतुद{renderLedgerTags('NPA_PROV_SHORTFALL')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.npaShortfall)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">३</td>
-                <td>- कमी केलेली थकव्याज तरतुद{renderLedgerTags('OVERDUE_INT_PROV_SHORTFALL')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.overdueIntShortfall)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">४</td>
-                <td>- कराव्या लागलेल्या मात्र न केलेल्या खर्चाच्या तरतुदी व इतर तरतुदी{renderLedgerTags('UNMADE_EXPENSE_PROVISIONS')}</td>
-                <td className="text-right tabular-nums">{formatInr(computed.unmadeExpenseProv)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">५</td>
-                <td>- इतर संस्थांचे शेअर्समधील गुंतवणूक{renderLedgerTags('OTHER_SOCIETY_SHARES_INV')}</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.otherSocietySharesInv)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">६</td>
-                <td>- स्थावर व जंगम जिंदगी (Fixed Assets){renderLedgerTags('FIXED_ASSETS')}</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.fixedAssets)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">७</td>
-                <td>- निधींची केलेली गुंतवणूक (राखीव/इमारत/इतर निधी गुंतवणूक){renderLedgerTags('RESERVE_FUND_INVESTMENTS')}</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.reserveFundInvestments)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td></td>
-                <td>एकुण क :</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.totalCForCd)}</td>
-              </tr>
-              <tr className="font-bold bg-blue-50/60">
-                <td></td>
-                <td>कर्ज वाटपास उपलब्ध निधी (ड = अ + ब - क)</td>
-                <td className="text-right tabular-nums">₹ {formatInr(computedCd.availableSwanidhi)}</td>
-              </tr>
-
-              <tr className="font-bold bg-slate-100/80">
-                <td></td>
-                <td>सी. डी. रेशो (Credit Deposit Ratio) व CASA परिगणना:</td>
-                <td></td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">१</td>
-                <td>ताळेबंदातील एकूण येणे कर्जे (Total Loans Outstanding)</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.totalLoans)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">२</td>
-                <td>वजा (-) कर्ज वाटपास उपलब्ध निधी (ड)</td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.availableSwanidhi)}</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td className="text-center">३</td>
-                <td>ठेवींमधून वाटप केलेले निव्वळ कर्ज (१ - २)</td>
-                <td className="text-right tabular-nums">₹ {formatInr(computedCd.effectiveNetLoans)}</td>
-              </tr>
-              <tr>
-                <td className="text-center font-semibold">४</td>
-                <td>
-                  ताळेबंदातील एकूण ठेवी
-                  <span className="text-[10.5px] text-slate-600 ml-2">
-                    (बचत/CASA: ₹{formatInr(computedCd.savingDeposits)} | मुदत: ₹{formatInr(computedCd.fdDeposits)} | आवर्ती: ₹{formatInr(computedCd.rdDeposits)} | पिग्मी: ₹{formatInr(computedCd.pigmyDeposits)})
-                  </span>
-                </td>
-                <td className="text-right tabular-nums">{formatInr(computedCd.totalDeposits)}</td>
-              </tr>
-              <tr className="font-extrabold text-[13px] bg-emerald-50/70">
-                <td className="text-center">५</td>
-                <td>सी. डी. रेशो (C.D. Ratio %) = ((एकूण कर्ज - उपलब्ध निधी) ÷ एकूण ठेवी) × १००</td>
-                <td className="text-right tabular-nums">{computedCd.cdRatioPercent.toFixed(2)} %</td>
-              </tr>
-              <tr className="font-bold bg-slate-50">
-                <td className="text-center">६</td>
-                <td>CASA ठेव प्रमाण (%) = (बचत व चालू ठेवी ÷ एकूण ठेवी) × १०० &nbsp;<span className="text-[10.5px] font-semibold text-slate-600">[आदर्श: ४०% ते ५०%]</span></td>
-                <td className="text-right tabular-nums">{computedCd.casaPercent.toFixed(2)} %</td>
-              </tr>
-            </tbody>
-          </table>
-        )}
-
-        {ownedFundsData && reportType === 'cd-ratio' && (
-          <div className="mt-3 border border-slate-700 rounded bg-white text-[11.5px] text-black">
-            <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-600 font-extrabold">
-              ऑडीट विश्लेषण व निष्कर्ष (C.D. Ratio &amp; CASA Evaluation)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-400 border-b border-slate-400">
-              <div className="p-2.5">
-                <div className="text-[10.5px] text-slate-600 font-semibold">सी. डी. रेशो स्थिती (आदर्श प्रमाण: ६५% ते ७०%)</div>
-                <div className={`font-extrabold mt-0.5 ${
-                  computedCd.cdStatus === 'over'
-                    ? 'text-rose-700'
-                    : computedCd.cdStatus === 'under'
-                      ? 'text-amber-800'
-                      : 'text-emerald-800'
-                }`}>
-                  {computedCd.cdRatioPercent.toFixed(2)}% —{' '}
-                  {computedCd.cdStatus === 'over'
-                    ? 'अतिउचल / Over-Trading (> ७०%)'
-                    : computedCd.cdStatus === 'under'
-                      ? 'निधी विनावापर / Under-Trading (< ६५%)'
-                      : 'आदर्श व सुरक्षित प्रमाण (६५% ते ७०%)'}
-                </div>
-              </div>
-              <div className="p-2.5">
-                <div className="text-[10.5px] text-slate-600 font-semibold">CASA ठेव प्रमाण (आदर्श प्रमाण: ४०% ते ५०%)</div>
-                <div className={`font-extrabold mt-0.5 ${
-                  computedCd.casaStatus === 'low' ? 'text-amber-800' : 'text-emerald-800'
-                }`}>
-                  {computedCd.casaPercent.toFixed(2)}% —{' '}
-                  {computedCd.casaStatus === 'low'
-                    ? 'कमी CASA (< ४०% — ठेव व्याज खर्च अधिक)'
-                    : computedCd.casaStatus === 'high'
-                      ? 'उच्च CASA (> ५०% — कमी खर्चाच्या ठेवी अधिक)'
-                      : 'आदर्श CASA प्रमाण (४०% ते ५०%)'}
-                </div>
-              </div>
-            </div>
-            <div className="px-3 py-1.5 text-[10.5px] text-slate-700 space-y-0.5 leading-snug">
-              <div>• <strong>&gt; ७०% (Over-Trading):</strong> अतिरिक्त कर्ज वितरण दर्शविते; थकीत कर्ज / एनपीए वाढल्यास संस्थेच्या लिक्विडीटीवर व ठेवीदारांच्या वेळेवर परताव्यावर परिणाम होण्याचा धोका असतो.</div>
-              <div>• <strong>&lt; ६५% (Under-Trading):</strong> निधी पडून राहिल्याने संस्थेच्या उत्पन्नात घट येते व व्यवस्थापन खर्च कायम असल्याने नफा क्षमता कमी होते.</div>
-            </div>
-          </div>
-        )}
-      </CbsReportLayout>
+        hasData={Boolean(ownedFundsData)}
+        onClose={onClose}
+        toolbarControls={viewerToolbarControls}
+        extraRightControls={mappingButtonControl}
+      />
 
       {/* CLEAN POPUP MODAL: LEDGER MAPPING */}
       {showMappingModal && (

@@ -19,7 +19,9 @@ import {
   Search,
   ChevronRight,
   Check,
-  SlidersHorizontal
+  SlidersHorizontal,
+  GripVertical,
+  X
 } from 'lucide-react';
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect';
 import { useAuth } from '../context/AuthContext';
@@ -117,6 +119,14 @@ interface DemandSettingsMasterProps {
 }
 
 type LedgerSlotRole = 'principal' | 'interest' | 'receivable' | 'overdue';
+
+type DragPayload =
+  | { type: 'REORDER_ROW'; clientKey: string }
+  | {
+      type: 'CATALOG_ITEM';
+      kind: 'SAVING' | 'RD' | 'PIGMY' | 'SHARE' | 'DEPOSIT_LEDGER' | 'LOAN';
+      id: number;
+    };
 
 const createClientKey = () =>
   `row-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -372,6 +382,10 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
   const [pickerSearch, setPickerSearch] = useState('');
   const [customLedgerPick, setCustomLedgerPick] = useState<string | number>('');
 
+  const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+  const [isOverDropZone, setIsOverDropZone] = useState<boolean>(false);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -401,6 +415,10 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
 
   const depositCount = useMemo(() => rows.filter((r) => isDepositGroupType(r.itemType)).length, [rows]);
   const loanCount = useMemo(() => rows.filter((r) => r.itemType === 'LOAN').length, [rows]);
+  const missingLedgerRowCount = useMemo(
+    () => rows.filter((r) => Boolean(getRowLedgerIssue(r, ledgersMap))).length,
+    [rows, ledgersMap]
+  );
 
   useEffect(() => {
     if (!isDirty || !canEditSettings) return;
@@ -514,6 +532,388 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
     const [moved] = copy.splice(index, 1);
     copy.splice(targetIdx, 0, moved);
     setRows(resequence(copy));
+  };
+
+  const clearDragState = () => {
+    setDragPayload(null);
+    setDropTargetIndex(null);
+    setIsOverDropZone(false);
+  };
+
+  const startDrag = (e: React.DragEvent, payload: DragPayload) => {
+    if (!canEditSettings) {
+      e.preventDefault();
+      return;
+    }
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+    } catch {
+      // Ignore environments that restrict setData
+    }
+    setDragPayload(payload);
+  };
+
+  const insertRowAtIndex = (newRow: DemandColumnSettingUiRow, targetIndex: number) => {
+    setRows((prev) => {
+      const copy = prev.slice();
+      const clamped = Math.max(0, Math.min(targetIndex, copy.length));
+      copy.splice(clamped, 0, newRow);
+      return resequence(copy);
+    });
+  };
+
+  const reorderRowToIndex = (sourceClientKey: string, targetIndex: number) => {
+    setRows((prev) => {
+      const sourceIdx = prev.findIndex((r) => r.clientKey === sourceClientKey);
+      if (sourceIdx < 0) return prev;
+      const clampedTarget = Math.max(0, Math.min(targetIndex, prev.length));
+      if (sourceIdx === clampedTarget || sourceIdx + 1 === clampedTarget) return prev;
+      const copy = prev.slice();
+      const [moved] = copy.splice(sourceIdx, 1);
+      const destIdx = sourceIdx < clampedTarget ? clampedTarget - 1 : clampedTarget;
+      copy.splice(destIdx, 0, moved);
+      return resequence(copy);
+    });
+  };
+
+  const handleDropAtIndex = (e: React.DragEvent, targetIndex: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    let payload: DragPayload | null = dragPayload;
+    if (!payload) {
+      try {
+        const raw = e.dataTransfer.getData('text/plain');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && (parsed.type === 'REORDER_ROW' || parsed.type === 'CATALOG_ITEM')) {
+            payload = parsed;
+          }
+        }
+      } catch {
+        payload = null;
+      }
+    }
+    if (!canEditSettings || !payload) {
+      clearDragState();
+      return;
+    }
+
+    if (payload.type === 'REORDER_ROW') {
+      reorderRowToIndex(payload.clientKey, targetIndex);
+      clearDragState();
+      return;
+    }
+
+    // CATALOG_ITEM: move existing row if already present (no duplicates), else insert new row at exact index
+    const findExisting = (): DemandColumnSettingUiRow | undefined => {
+      switch (payload!.kind) {
+        case 'SAVING':
+          return rows.find((r) => r.itemType === 'THRIFT_SAVING' && r.savingSchemeID === payload!.id);
+        case 'RD':
+          return rows.find((r) => r.itemType === 'RD' && r.rdSchemeID === payload!.id);
+        case 'PIGMY':
+          return rows.find((r) => r.itemType === 'PIGMY' && r.pigmySchemeID === payload!.id);
+        case 'SHARE':
+          return payload!.id > 0
+            ? rows.find((r) => r.itemType === 'SHARE' && r.shareSchemeId === payload!.id)
+            : rows.find((r) => r.itemType === 'SHARE' && !r.shareSchemeId);
+        case 'DEPOSIT_LEDGER':
+          return rows.find(
+            (r) =>
+              (r.itemType === 'DEPOSIT_LEDGER' || r.itemType === 'LEDGER_OTHER') &&
+              r.principalOrDepositLedgerID === payload!.id
+          );
+        case 'LOAN':
+          return rows.find((r) => r.itemType === 'LOAN' && r.loanRateID === payload!.id);
+      }
+    };
+
+    const existing = findExisting();
+    if (existing) {
+      reorderRowToIndex(existing.clientKey, targetIndex);
+      clearDragState();
+      return;
+    }
+
+    const alreadyHasContrib = rows.some((r) => r.isContributionTarget);
+    let newRow: DemandColumnSettingUiRow | null = null;
+    let shouldExpand = false;
+
+    if (payload.kind === 'SAVING') {
+      const ss = savingSchemes.find((s) => s.settingID === payload!.id);
+      if (ss) {
+        const ledgerId = findValidNonCashLedger(ss.savingLiabilityLedgerID ?? ss.ledgerID);
+        newRow = toUiRow(
+          {
+            demandColumnSettingId: 0,
+            sequenceOrder: targetIndex + 1,
+            columnHeaderMr: ss.schemeName || ss.schemeCode || 'बचत ठेव',
+            itemType: 'THRIFT_SAVING',
+            loanRateID: null,
+            savingSchemeID: ss.settingID,
+            rdSchemeID: null,
+            pigmySchemeID: null,
+            shareSchemeId: null,
+            principalOrDepositLedgerID: ledgerId,
+            interestLedgerID: null,
+            receivableInterestLedgerID: null,
+            overdueInterestLedgerID: null,
+            showBalanceColumn: false,
+            includeOverduePenalInterest: false,
+            loanIntraAllocationOrder: 'INTEREST_FIRST',
+            isContributionTarget: !alreadyHasContrib,
+            defaultAmount: 0,
+            isActive: true
+          },
+          targetIndex
+        );
+        shouldExpand = !ledgerId;
+      }
+    } else if (payload.kind === 'RD') {
+      const rd = rdSchemes.find((s) => s.rdSchemeID === payload!.id);
+      if (rd) {
+        const ledgerId = findValidNonCashLedger(rd.rdLiabilityLedgerID);
+        newRow = toUiRow(
+          {
+            demandColumnSettingId: 0,
+            sequenceOrder: targetIndex + 1,
+            columnHeaderMr: rd.schemeName || 'आर.डी. ठेव',
+            itemType: 'RD',
+            loanRateID: null,
+            savingSchemeID: null,
+            rdSchemeID: rd.rdSchemeID,
+            pigmySchemeID: null,
+            shareSchemeId: null,
+            principalOrDepositLedgerID: ledgerId,
+            interestLedgerID: null,
+            receivableInterestLedgerID: null,
+            overdueInterestLedgerID: null,
+            showBalanceColumn: false,
+            includeOverduePenalInterest: false,
+            loanIntraAllocationOrder: 'INTEREST_FIRST',
+            isContributionTarget: false,
+            defaultAmount: Number(rd.minimumInstallment || 0),
+            isActive: true
+          },
+          targetIndex
+        );
+        shouldExpand = !ledgerId;
+      }
+    } else if (payload.kind === 'PIGMY') {
+      const pg = pigmySchemes.find((s) => s.pigmySchemeID === payload!.id);
+      if (pg) {
+        const ledgerId = findValidNonCashLedger(pg.pigmyLiabilityLedgerID);
+        newRow = toUiRow(
+          {
+            demandColumnSettingId: 0,
+            sequenceOrder: targetIndex + 1,
+            columnHeaderMr: pg.schemeName || 'पिग्मी ठेव',
+            itemType: 'PIGMY',
+            loanRateID: null,
+            savingSchemeID: null,
+            rdSchemeID: null,
+            pigmySchemeID: pg.pigmySchemeID,
+            shareSchemeId: null,
+            principalOrDepositLedgerID: ledgerId,
+            interestLedgerID: null,
+            receivableInterestLedgerID: null,
+            overdueInterestLedgerID: null,
+            showBalanceColumn: false,
+            includeOverduePenalInterest: false,
+            loanIntraAllocationOrder: 'INTEREST_FIRST',
+            isContributionTarget: false,
+            defaultAmount: 0,
+            isActive: true
+          },
+          targetIndex
+        );
+        shouldExpand = !ledgerId;
+      }
+    } else if (payload.kind === 'SHARE') {
+      const sh = payload.id > 0 ? shareSchemes.find((s) => s.shareSchemeId === payload!.id) : undefined;
+      const ledgerId = sh ? findValidNonCashLedger(sh.shareCapitalLedgerID) : null;
+      newRow = toUiRow(
+        {
+          demandColumnSettingId: 0,
+          sequenceOrder: targetIndex + 1,
+          columnHeaderMr: sh?.schemeName || 'शेअर्स',
+          itemType: 'SHARE',
+          loanRateID: null,
+          savingSchemeID: null,
+          rdSchemeID: null,
+          pigmySchemeID: null,
+          shareSchemeId: sh ? sh.shareSchemeId : null,
+          principalOrDepositLedgerID: ledgerId,
+          interestLedgerID: null,
+          receivableInterestLedgerID: null,
+          overdueInterestLedgerID: null,
+          showBalanceColumn: false,
+          includeOverduePenalInterest: false,
+          loanIntraAllocationOrder: 'INTEREST_FIRST',
+          isContributionTarget: false,
+          defaultAmount: Number(sh?.shareFaceValue || 0),
+          isActive: true
+        },
+        targetIndex
+      );
+      shouldExpand = !ledgerId;
+    } else if (payload.kind === 'DEPOSIT_LEDGER') {
+      const ledger = ledgersMap.get(payload.id);
+      if (ledger) {
+        const itemType: DemandColumnSettingRow['itemType'] = ledger.isDepositLedger
+          ? 'DEPOSIT_LEDGER'
+          : 'LEDGER_OTHER';
+        newRow = toUiRow(
+          {
+            demandColumnSettingId: 0,
+            sequenceOrder: targetIndex + 1,
+            columnHeaderMr: ledger.ledgerName,
+            itemType,
+            loanRateID: null,
+            savingSchemeID: null,
+            rdSchemeID: null,
+            pigmySchemeID: null,
+            shareSchemeId: null,
+            principalOrDepositLedgerID: ledger.ledgerID,
+            interestLedgerID: null,
+            receivableInterestLedgerID: null,
+            overdueInterestLedgerID: null,
+            showBalanceColumn: false,
+            includeOverduePenalInterest: false,
+            loanIntraAllocationOrder: 'INTEREST_FIRST',
+            isContributionTarget: itemType === 'DEPOSIT_LEDGER' && !alreadyHasContrib,
+            defaultAmount: 0,
+            isActive: true
+          },
+          targetIndex
+        );
+      }
+    } else if (payload.kind === 'LOAN') {
+      const lr = loanRates.find((l) => l.loanRateID === payload!.id);
+      if (lr) {
+        const prinId = findValidNonCashLedger(lr.loanLedgerID);
+        const intId = findValidNonCashLedger(lr.interestLedgerID);
+        const recId = findValidNonCashLedger(lr.receivableInterestLedgerID);
+        const ovdId = findValidNonCashLedger(lr.overdueInterestLedgerID);
+        newRow = toUiRow(
+          {
+            demandColumnSettingId: 0,
+            sequenceOrder: targetIndex + 1,
+            columnHeaderMr: lr.shortName?.trim() || lr.loanType || 'कर्ज',
+            itemType: 'LOAN',
+            loanRateID: lr.loanRateID,
+            savingSchemeID: null,
+            rdSchemeID: null,
+            pigmySchemeID: null,
+            shareSchemeId: null,
+            principalOrDepositLedgerID: prinId,
+            interestLedgerID: intId,
+            receivableInterestLedgerID: recId,
+            overdueInterestLedgerID: ovdId,
+            showBalanceColumn: true,
+            includeOverduePenalInterest: false,
+            loanIntraAllocationOrder: 'INTEREST_FIRST',
+            isContributionTarget: false,
+            defaultAmount: 0,
+            isActive: true
+          },
+          targetIndex
+        );
+        shouldExpand = !prinId || !intId;
+      }
+    }
+
+    if (newRow) {
+      insertRowAtIndex(newRow, targetIndex);
+      if (shouldExpand) {
+        setExpandedKeys((p) => ({ ...p, [newRow!.clientKey]: true }));
+      }
+      setError('');
+    }
+    clearDragState();
+  };
+
+  const handleAutoFixMissingLedgers = () => {
+    if (!canEditSettings) return;
+    let fixedCount = 0;
+    const findLedgerByKeyword = (name?: string | null): number | null => {
+      const q = (name || '').trim().toLowerCase();
+      if (!q) return null;
+      const nonCash = ledgers.filter((l) => !isCashOrBankLedger(l));
+      const exact = nonCash.find((l) => l.ledgerName.trim().toLowerCase() === q);
+      if (exact) return exact.ledgerID;
+      const partial = nonCash.find((l) => l.ledgerName.trim().toLowerCase().includes(q));
+      return partial ? partial.ledgerID : null;
+    };
+
+    const updated = rows.map((r) => {
+      const next = { ...r };
+      if (r.itemType === 'THRIFT_SAVING') {
+        if (!findValidNonCashLedger(next.principalOrDepositLedgerID)) {
+          const ss = savingSchemes.find((s) => s.settingID === r.savingSchemeID);
+          const cand =
+            findValidNonCashLedger(ss?.savingLiabilityLedgerID ?? ss?.ledgerID) ||
+            findLedgerByKeyword(ss?.schemeName || r.columnHeaderMr);
+          if (cand) { next.principalOrDepositLedgerID = cand; fixedCount++; }
+        }
+      } else if (r.itemType === 'RD') {
+        if (!findValidNonCashLedger(next.principalOrDepositLedgerID)) {
+          const rd = rdSchemes.find((s) => s.rdSchemeID === r.rdSchemeID);
+          const cand =
+            findValidNonCashLedger(rd?.rdLiabilityLedgerID) ||
+            findLedgerByKeyword(rd?.schemeName || r.columnHeaderMr);
+          if (cand) { next.principalOrDepositLedgerID = cand; fixedCount++; }
+        }
+      } else if (r.itemType === 'PIGMY') {
+        if (!findValidNonCashLedger(next.principalOrDepositLedgerID)) {
+          const pg = pigmySchemes.find((s) => s.pigmySchemeID === r.pigmySchemeID);
+          const cand =
+            findValidNonCashLedger(pg?.pigmyLiabilityLedgerID) ||
+            findLedgerByKeyword(pg?.schemeName || r.columnHeaderMr);
+          if (cand) { next.principalOrDepositLedgerID = cand; fixedCount++; }
+        }
+      } else if (r.itemType === 'SHARE') {
+        if (!findValidNonCashLedger(next.principalOrDepositLedgerID)) {
+          const sh = r.shareSchemeId
+            ? shareSchemes.find((s) => s.shareSchemeId === r.shareSchemeId)
+            : shareSchemes[0];
+          const cand =
+            findValidNonCashLedger(sh?.shareCapitalLedgerID) ||
+            findLedgerByKeyword(sh?.schemeName || 'शेअर');
+          if (cand) { next.principalOrDepositLedgerID = cand; fixedCount++; }
+        }
+      } else if (r.itemType === 'LOAN') {
+        const lr = loanRates.find((l) => l.loanRateID === r.loanRateID);
+        if (!findValidNonCashLedger(next.principalOrDepositLedgerID)) {
+          const cand =
+            findValidNonCashLedger(lr?.loanLedgerID) ||
+            findLedgerByKeyword(lr?.loanType || r.columnHeaderMr);
+          if (cand) { next.principalOrDepositLedgerID = cand; fixedCount++; }
+        }
+        if (!findValidNonCashLedger(next.interestLedgerID)) {
+          const cand = findValidNonCashLedger(lr?.interestLedgerID);
+          if (cand) { next.interestLedgerID = cand; fixedCount++; }
+        }
+        if (!findValidNonCashLedger(next.receivableInterestLedgerID)) {
+          const cand = findValidNonCashLedger(lr?.receivableInterestLedgerID);
+          if (cand) { next.receivableInterestLedgerID = cand; fixedCount++; }
+        }
+        if (!findValidNonCashLedger(next.overdueInterestLedgerID)) {
+          const cand = findValidNonCashLedger(lr?.overdueInterestLedgerID);
+          if (cand) { next.overdueInterestLedgerID = cand; fixedCount++; }
+        }
+      }
+      return next;
+    });
+
+    setRows(updated);
+    if (fixedCount > 0) {
+      setError('');
+      setSuccess(`✨ ${fixedCount} मिसिंग लेजर आपोआप जोडले आहेत! कृपया "सेटिंग्ज जतन करा" वर क्लिक करा.`);
+    } else {
+      setError('काही लेजर्स आपोआप सापडले नाहीत — कृपया संबंधित ओळीवरील ⚙️ बटण दाबून लेजर निवडा.');
+    }
   };
 
   const handleRemoveRow = (clientKey: string) => {
@@ -1028,69 +1428,198 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
           </div>
         </div>
 
-        {/* Live Demand Sheet Column & Recovery Priority Preview Strip */}
+        {/* Interactive Excel-Style Live Demand Sheet Preview (Horizontal Drag & Drop) */}
         <div className="mt-3 pt-3 border-t border-slate-100">
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-              लाईव्ह डिमांड पत्रक व वसुली कपात क्रम (डावीकडून उजवीकडे)
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+              <GripVertical className="w-3.5 h-3.5 text-[#7c1d23]" />
+              लाईव्ह डिमांड पत्रक प्रिव्ह्यू — कॉलम हेडर्स माउसने डावीकडे ↔ उजवीकडे ड्रॅग करून क्रम बदला
             </span>
-            <div className="flex items-center gap-3 text-[11px] font-semibold">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+              {canEditSettings && missingLedgerRowCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleAutoFixMissingLedgers}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[10.5px] font-bold cursor-pointer transition-colors"
+                >
+                  <Sparkles className="w-3 h-3 text-amber-700" />
+                  मिसिंग लेजर्स ऑटो-जोडा ({missingLedgerRowCount})
+                </button>
+              )}
               <span className="text-emerald-700">💰 ठेवी: {depositCount}</span>
               <span className="text-amber-800">🏦 कर्जे: {loanCount}</span>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-slate-50 border border-slate-200/80">
-            <span className="px-2 py-1 text-[11px] font-semibold rounded bg-slate-200/80 text-slate-700">
-              अ.क्र. | खातेदार नाव
-            </span>
-            {rows.length === 0 ? (
-              <span className="text-xs text-slate-400 italic px-2">
-                डाव्या यादीतून योजना टिक करा...
-              </span>
-            ) : (
-              rows.map((r, idx) => {
-                const isDep = isDepositGroupType(r.itemType);
-                const prevRow = idx > 0 ? rows[idx - 1] : null;
-                const isTransitionToLoan =
-                  prevRow && isDepositGroupType(prevRow.itemType) && r.itemType === 'LOAN';
-                return (
-                  <React.Fragment key={r.clientKey}>
-                    {isTransitionToLoan && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-200 text-slate-600">
-                        ➔ नंतर कर्ज ➔
-                      </span>
-                    )}
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-md border ${
-                        isDep
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                          : 'bg-amber-50 text-amber-900 border-amber-300'
+          {rows.length === 0 ? (
+            <div
+              onDragOver={(e) => {
+                if (!canEditSettings) return;
+                e.preventDefault();
+                setIsOverDropZone(true);
+                setDropTargetIndex(0);
+              }}
+              onDragLeave={() => setIsOverDropZone(false)}
+              onDrop={(e) => handleDropAtIndex(e, 0)}
+              className={`rounded-lg border-2 border-dashed px-4 py-3 text-center text-xs font-medium transition-colors ${
+                isOverDropZone && dropTargetIndex === 0
+                  ? 'border-[#7c1d23] bg-amber-50 text-[#7c1d23]'
+                  : 'border-slate-300 bg-slate-50 text-slate-500'
+              }`}
+            >
+              डाव्या यादीतून योजना येथे ड्रॅग करून सोडा किंवा क्लिक करा...
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white shadow-2xs">
+              <table className="w-full text-[11px] border-collapse min-w-max">
+                <thead>
+                  <tr className="border-b border-slate-300">
+                    <th
+                      rowSpan={2}
+                      className="px-2 py-1.5 bg-slate-100 text-slate-700 font-bold border-r border-slate-300 text-center w-10 whitespace-nowrap"
+                    >
+                      अ.क्र.
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="px-2.5 py-1.5 bg-slate-100 text-slate-700 font-bold border-r border-slate-300 text-left whitespace-nowrap"
+                    >
+                      खातेदार नाव
+                    </th>
+                    {rows.map((r, idx) => {
+                      const isDep = isDepositGroupType(r.itemType);
+                      const isLoan = r.itemType === 'LOAN';
+                      const isDraggingThis =
+                        dragPayload?.type === 'REORDER_ROW' && dragPayload.clientKey === r.clientKey;
+                      const isTarget = dropTargetIndex === idx;
+                      return (
+                        <th
+                          key={`pv-h1-${r.clientKey}`}
+                          colSpan={isLoan ? (r.showBalanceColumn ? 3 : 2) : 1}
+                          rowSpan={isLoan ? 1 : 2}
+                          draggable={canEditSettings}
+                          onDragStart={(e) => startDrag(e, { type: 'REORDER_ROW', clientKey: r.clientKey })}
+                          onDragOver={(e) => {
+                            if (!canEditSettings) return;
+                            e.preventDefault();
+                            setDropTargetIndex(idx);
+                          }}
+                          onDrop={(e) => handleDropAtIndex(e, idx)}
+                          onDragEnd={clearDragState}
+                          title={canEditSettings ? 'क्रम बदलण्यासाठी डावीकडे किंवा उजवीकडे ड्रॅग करा' : undefined}
+                          className={`px-2 py-1 border-r border-slate-300 text-center whitespace-nowrap select-none transition-all ${
+                            canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                          } ${
+                            isDep
+                              ? 'bg-emerald-50 text-emerald-900'
+                              : 'bg-amber-50 text-amber-950'
+                          } ${isDraggingThis ? 'opacity-45' : ''} ${
+                            isTarget ? 'border-l-4 border-l-[#7c1d23] ring-1 ring-inset ring-[#7c1d23]/30' : ''
+                          }`}
+                        >
+                          <div className="inline-flex items-center justify-center gap-1 font-bold">
+                            {canEditSettings && <GripVertical className="w-3 h-3 opacity-55 shrink-0" />}
+                            <span>{isDep ? '💰' : '🏦'}</span>
+                            <span>
+                              {idx + 1}. {r.columnHeaderMr.trim() || '(नाव रिकामे)'}
+                            </span>
+                            {r.isContributionTarget && (
+                              <span className="text-[10px] text-emerald-700" title="वर्गणी Auto-Fill">
+                                ★
+                              </span>
+                            )}
+                            {canEditSettings && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveRow(r.clientKey);
+                                }}
+                                onDragStart={(e) => e.preventDefault()}
+                                className="ml-0.5 p-0.5 rounded hover:bg-rose-100 text-slate-400 hover:text-rose-700 cursor-pointer"
+                                title="हा कॉलम काढा"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </th>
+                      );
+                    })}
+                    <th
+                      rowSpan={2}
+                      onDragOver={(e) => {
+                        if (!canEditSettings) return;
+                        e.preventDefault();
+                        setDropTargetIndex(rows.length);
+                      }}
+                      onDrop={(e) => handleDropAtIndex(e, rows.length)}
+                      className={`px-2.5 py-1.5 bg-slate-800 text-white font-bold text-right whitespace-nowrap transition-all ${
+                        dropTargetIndex === rows.length ? 'border-l-4 border-l-amber-400' : ''
                       }`}
                     >
-                      <span>{isDep ? '💰' : '🏦'}</span>
-                      <span>
-                        {idx + 1}. {r.columnHeaderMr.trim() || '(नाव रिकामे)'}
-                      </span>
-                      {r.isContributionTarget && (
-                        <span className="text-[10px] text-emerald-700" title="वर्गणी Auto-Fill">
-                          ★
-                        </span>
-                      )}
-                      {r.itemType === 'LOAN' && r.showBalanceColumn && (
-                        <span className="text-[9px] px-1 rounded bg-amber-200/70 text-amber-900">
-                          +बाकी
-                        </span>
-                      )}
-                    </span>
-                  </React.Fragment>
-                );
-              })
-            )}
-            <span className="px-2 py-1 text-[11px] font-bold rounded bg-slate-800 text-white ml-auto">
-              एकूण कपात ₹
-            </span>
-          </div>
+                      एकूण कपात ₹
+                    </th>
+                  </tr>
+                  <tr className="border-b border-slate-300">
+                    {rows.map((r) =>
+                      r.itemType === 'LOAN' ? (
+                        <React.Fragment key={`pv-h2-${r.clientKey}`}>
+                          <th className="px-1.5 py-0.5 bg-amber-100/70 text-amber-950 font-semibold text-[10px] border-r border-slate-200 whitespace-nowrap">
+                            मुद्दल
+                          </th>
+                          <th className="px-1.5 py-0.5 bg-amber-100/70 text-amber-950 font-semibold text-[10px] border-r border-slate-200 whitespace-nowrap">
+                            व्याज
+                          </th>
+                          {r.showBalanceColumn && (
+                            <th className="px-1.5 py-0.5 bg-amber-200/60 text-amber-950 font-semibold text-[10px] border-r border-slate-300 whitespace-nowrap">
+                              बाकी
+                            </th>
+                          )}
+                        </React.Fragment>
+                      ) : null
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className="text-[10.5px] text-slate-500 italic bg-slate-50/40">
+                    <td className="px-2 py-1 text-center border-r border-slate-200 font-mono">1</td>
+                    <td className="px-2.5 py-1 border-r border-slate-200 whitespace-nowrap">नमुना कर्मचारी नाव</td>
+                    {rows.map((r) =>
+                      r.itemType === 'LOAN' ? (
+                        <React.Fragment key={`pv-s-${r.clientKey}`}>
+                          <td className="px-1.5 py-1 text-right font-mono border-r border-slate-200">₹2,000</td>
+                          <td className="px-1.5 py-1 text-right font-mono border-r border-slate-200">₹450</td>
+                          {r.showBalanceColumn && (
+                            <td className="px-1.5 py-1 text-right font-mono border-r border-slate-300 text-amber-800/80">
+                              ₹45,000
+                            </td>
+                          )}
+                        </React.Fragment>
+                      ) : (
+                        <td
+                          key={`pv-s-${r.clientKey}`}
+                          className="px-2 py-1 text-right font-mono border-r border-slate-200"
+                        >
+                          ₹{Number(r.defaultAmount || 500).toLocaleString('en-IN')}
+                        </td>
+                      )
+                    )}
+                    <td className="px-2.5 py-1 text-right font-mono font-bold not-italic text-slate-700 bg-slate-100/70">
+                      ₹
+                      {rows
+                        .reduce(
+                          (acc, r) =>
+                            acc + (r.itemType === 'LOAN' ? 2450 : Number(r.defaultAmount || 500)),
+                          0
+                        )
+                        .toLocaleString('en-IN')}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {hasLoanBeforeDeposit && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
@@ -1195,7 +1724,7 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                 १-क्लिक योजना निवड
               </h3>
               <span className="text-[11px] text-slate-500 font-medium">
-                टिक करा = यादीत जोडा
+                टिक करा किंवा उजवीकडे ड्रॅग करा
               </span>
             </div>
             <div className="relative">
@@ -1234,15 +1763,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       <button
                         key={`sav-${ss.settingID}`}
                         type="button"
+                        draggable={canEditSettings}
+                        onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'SAVING', id: ss.settingID })}
+                        onDragEnd={clearDragState}
                         disabled={!canEditSettings}
                         onClick={() => handleToggleSavingScheme(ss)}
                         className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${
                           checked
                             ? 'bg-emerald-50/90 border-emerald-400 text-emerald-950 font-bold shadow-xs'
                             : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/30'
                         }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                               checked
@@ -1272,15 +1807,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       <button
                         key={`rd-${rd.rdSchemeID}`}
                         type="button"
+                        draggable={canEditSettings}
+                        onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'RD', id: rd.rdSchemeID })}
+                        onDragEnd={clearDragState}
                         disabled={!canEditSettings}
                         onClick={() => handleToggleRdScheme(rd)}
                         className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${
                           checked
                             ? 'bg-teal-50/90 border-teal-400 text-teal-950 font-bold'
                             : 'bg-white border-slate-200 text-slate-700 hover:border-teal-300 hover:bg-teal-50/30'
                         }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                               checked
@@ -1310,15 +1851,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       <button
                         key={`pg-${pg.pigmySchemeID}`}
                         type="button"
+                        draggable={canEditSettings}
+                        onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'PIGMY', id: pg.pigmySchemeID })}
+                        onDragEnd={clearDragState}
                         disabled={!canEditSettings}
                         onClick={() => handleTogglePigmyScheme(pg)}
                         className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${
                           checked
                             ? 'bg-cyan-50/90 border-cyan-400 text-cyan-950 font-bold'
                             : 'bg-white border-slate-200 text-slate-700 hover:border-cyan-300 hover:bg-cyan-50/30'
                         }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                               checked
@@ -1349,15 +1896,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                         <button
                           key={`sh-${sh.shareSchemeId}`}
                           type="button"
+                          draggable={canEditSettings}
+                          onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'SHARE', id: sh.shareSchemeId })}
+                          onDragEnd={clearDragState}
                           disabled={!canEditSettings}
                           onClick={() => handleToggleShareScheme(sh)}
                           className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                            canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                          } ${
                             checked
                               ? 'bg-indigo-50/90 border-indigo-400 text-indigo-950 font-bold'
                               : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/30'
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                             <span
                               className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                                 checked
@@ -1379,15 +1932,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                   matchesSearch('शेअर्स shares') && (
                     <button
                       type="button"
+                      draggable={canEditSettings}
+                      onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'SHARE', id: 0 })}
+                      onDragEnd={clearDragState}
                       disabled={!canEditSettings}
                       onClick={() => handleToggleShareScheme(undefined)}
                       className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                        canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                      } ${
                         rows.some((r) => r.itemType === 'SHARE' && !r.shareSchemeId)
                           ? 'bg-indigo-50/90 border-indigo-400 text-indigo-950 font-bold'
                           : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                         <span
                           className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                             rows.some((r) => r.itemType === 'SHARE' && !r.shareSchemeId)
@@ -1422,18 +1981,24 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       <button
                         key={`dep-${depL.ledgerID}`}
                         type="button"
+                        draggable={canEditSettings}
+                        onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'DEPOSIT_LEDGER', id: depL.ledgerID })}
+                        onDragEnd={clearDragState}
                         disabled={!canEditSettings}
                         onClick={() => {
                           if (existing) handleRemoveRow(existing.clientKey);
                           else handleAddCustomLedger(depL.ledgerID);
                         }}
                         className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${
                           checked
                             ? 'bg-emerald-50/90 border-emerald-400 text-emerald-950 font-bold'
                             : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/30'
                         }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                               checked
@@ -1497,15 +2062,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       <button
                         key={`loan-${lr.loanRateID}`}
                         type="button"
+                        draggable={canEditSettings}
+                        onDragStart={(e) => startDrag(e, { type: 'CATALOG_ITEM', kind: 'LOAN', id: lr.loanRateID })}
+                        onDragEnd={clearDragState}
                         disabled={!canEditSettings}
                         onClick={() => handleToggleLoanScheme(lr)}
                         className={`w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-all ${
+                          canEditSettings ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${
                           checked
                             ? 'bg-amber-50 border-amber-400 text-amber-950 font-bold shadow-xs'
                             : 'bg-white border-slate-200 text-slate-700 hover:border-amber-300 hover:bg-amber-50/30'
                         }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {canEditSettings && <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />}
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border ${
                               checked
@@ -1542,7 +2113,7 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                 सक्रिय डिमांड कॉलम्स ({rows.length})
               </h3>
               <p className="text-[11px] text-slate-500">
-                ↑ / ↓ बाणांनी हवा तो क्रम बदला · लेजर्स आपोआप लिंक होतात (बदलण्यासाठी ⚙️ दाबा).
+                ⋮⋮ धरून वर-खाली ड्रॅग करा किंवा ↑ / ↓ बाणांनी क्रम बदला · लेजर्स आपोआप लिंक होतात (बदलण्यासाठी ⚙️ दाबा).
               </p>
             </div>
             {rows.length > 0 && (
@@ -1553,7 +2124,21 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
           </div>
 
           {rows.length === 0 ? (
-            <div className="p-10 text-center space-y-3">
+            <div
+              onDragOver={(e) => {
+                if (!canEditSettings) return;
+                e.preventDefault();
+                setIsOverDropZone(true);
+                setDropTargetIndex(0);
+              }}
+              onDragLeave={() => setIsOverDropZone(false)}
+              onDrop={(e) => handleDropAtIndex(e, 0)}
+              className={`m-3 p-10 text-center space-y-3 rounded-xl border-2 border-dashed transition-colors ${
+                isOverDropZone
+                  ? 'border-[#7c1d23] bg-amber-50/60'
+                  : 'border-slate-200 bg-slate-50/30'
+              }`}
+            >
               <div className="text-3xl">📋</div>
               <p className="text-sm font-bold text-slate-700">
                 अद्याप कोणताही डिमांड कॉलम निवडलेला नाही
@@ -1594,22 +2179,45 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       ? ledgersMap.get(row.principalOrDepositLedgerID)?.ledgerName
                       : undefined;
 
+                    const isDraggingThis =
+                      dragPayload?.type === 'REORDER_ROW' && dragPayload.clientKey === row.clientKey;
+                    const isDropHere = dropTargetIndex === idx;
+
                     return (
                       <React.Fragment key={row.clientKey}>
                         <tr
+                          draggable={canEditSettings}
+                          onDragStart={(e) => startDrag(e, { type: 'REORDER_ROW', clientKey: row.clientKey })}
+                          onDragOver={(e) => {
+                            if (!canEditSettings) return;
+                            e.preventDefault();
+                            setDropTargetIndex(idx);
+                          }}
+                          onDrop={(e) => handleDropAtIndex(e, idx)}
+                          onDragEnd={clearDragState}
                           className={`transition-colors ${
-                            ledgerIssue
-                              ? 'bg-red-50/30 hover:bg-red-50/50'
-                              : isExpanded
-                                ? 'bg-slate-50/80'
-                                : 'hover:bg-slate-50/60'
+                            isDraggingThis
+                              ? 'opacity-45 bg-amber-50/70'
+                              : isDropHere
+                                ? 'border-t-2 border-t-[#7c1d23] bg-rose-50/40'
+                                : ledgerIssue
+                                  ? 'bg-red-50/30 hover:bg-red-50/50'
+                                  : isExpanded
+                                    ? 'bg-slate-50/80'
+                                    : 'hover:bg-slate-50/60'
                           }`}
                         >
-                          {/* Col 1: Sequence & Reorder */}
+                          {/* Col 1: Sequence & Drag Handle + Reorder */}
                           <td className="py-2.5 px-3 align-middle">
                             <div className="flex items-center justify-center gap-1">
+                              {canEditSettings && (
+                                <GripVertical
+                                  className="w-4 h-4 text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing shrink-0"
+                                  aria-label="वर-खाली ड्रॅग करा"
+                                />
+                              )}
                               <span
-                                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
                                   isDep
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : 'bg-amber-100 text-amber-900'
@@ -1952,6 +2560,27 @@ export default function DemandSettingsMaster({ onNavigate, onClose }: DemandSett
                       </React.Fragment>
                     );
                   })}
+                  {dragPayload !== null && canEditSettings && (
+                    <tr
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDropTargetIndex(rows.length);
+                      }}
+                      onDrop={(e) => handleDropAtIndex(e, rows.length)}
+                      className={`transition-colors ${
+                        dropTargetIndex === rows.length
+                          ? 'bg-amber-100/80 border-t-2 border-t-[#7c1d23]'
+                          : 'bg-slate-50/60'
+                      }`}
+                    >
+                      <td
+                        colSpan={4}
+                        className="py-2.5 px-3 text-center text-xs font-bold text-[#7c1d23] border-2 border-dashed border-[#7c1d23]/40"
+                      >
+                        ⬇️ येथे सोडल्यास शेवटी (क्रम {rows.length + 1}) जोडले जाईल
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

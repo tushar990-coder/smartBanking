@@ -157,9 +157,10 @@ namespace Bhisi.Api.Services
                             for (int k = 0; k < _req.Kpis.Count; k++)
                             {
                                 var kpi = _req.Kpis[k];
-                                float lw = k == 0 ? 0f : CbsQuestPdfComponents.ColDividerW;
+                                float lw = k == 0 ? 0f : 0.45f;
+                                float rw = k == _req.Kpis.Count - 1 ? 0f : 0.45f;
                                 CbsQuestPdfComponents.StyledCell(
-                                    kt.Cell(), lw, CbsQuestPdfComponents.DetailHairlineColor,
+                                    kt.Cell(), lw, CbsQuestPdfComponents.TotalInnerBorderColor,
                                     0f, CbsQuestPdfComponents.OuterBorderColor,
                                     c => c.Column(kc =>
                                     {
@@ -168,7 +169,8 @@ namespace Bhisi.Api.Services
                                         kc.Item().Text(QuestPdfFontHelper.SanitizePdfText(kpi.Value))
                                             .Style(QuestPdfFontHelper.NumericStyle(numFont + 0.8f).Bold().FontColor(CbsQuestPdfComponents.TextDark));
                                     }),
-                                    bg: CbsQuestPdfComponents.TotalSubBg, padH: 4f, padV: 1.8f
+                                    bg: CbsQuestPdfComponents.TotalSubBg, padH: 4f, padV: 1.8f,
+                                    rightWidth: rw, rightColor: CbsQuestPdfComponents.TotalInnerBorderColor
                                 );
                             }
                         });
@@ -191,7 +193,8 @@ namespace Bhisi.Api.Services
                             for (int c = 0; c < _req.Columns.Count; c++)
                             {
                                 var colDef = _req.Columns[c];
-                                float lw = c == 0 ? 0f : CbsQuestPdfComponents.ColDividerW;
+                                float lw = c == 0 ? 0f : 0.45f;
+                                float rw = c == _req.Columns.Count - 1 ? 0f : 0.45f;
                                 string hTxt = QuestPdfFontHelper.SanitizePdfText(colDef.Header);
                                 string align = (colDef.Align ?? "left").Trim().ToLowerInvariant();
 
@@ -221,7 +224,8 @@ namespace Bhisi.Api.Services
                                     },
                                     bg: CbsQuestPdfComponents.SuperHeaderBg,
                                     padH: colCount >= 14 ? 1.5f : (colCount >= 11 ? 2.2f : 3.0f),
-                                    padV: headerFont >= 10.0f ? 3.2f : 2.6f
+                                    padV: headerFont >= 10.0f ? 3.2f : 2.6f,
+                                    rightWidth: rw, rightColor: CbsQuestPdfComponents.ColDividerColor
                                 );
                             }
                         });
@@ -269,16 +273,17 @@ namespace Bhisi.Api.Services
                                 string? bg = isGrand ? CbsQuestPdfComponents.TotalGrandBg
                                     : (isSub ? CbsQuestPdfComponents.TotalSubBg
                                     : (dataRowCounter % 2 == 1 ? "#FAFBFD" : null));
-                                float topW = isGrand ? 1.2f : (isSub ? 0.65f : (isGroupStart && dataRowCounter > 0 ? 0.75f : 0f));
-                                string topC = isGrand ? CbsQuestPdfComponents.OuterBorderColor : (isGroupStart && dataRowCounter > 0 ? "#64748B" : CbsQuestPdfComponents.TotalInnerBorderColor);
-                                float btmW = isGrand ? 0f : (isSub ? 0.7f : CbsQuestPdfComponents.DetailHairlineW);
+                                float topW = isGrand ? 1.2f : (isSub ? 0.65f : (isGroupStart && dataRowCounter > 0 ? 0.75f : 0.30f));
+                                string topC = isGrand ? CbsQuestPdfComponents.OuterBorderColor : (isGroupStart && dataRowCounter > 0 ? "#64748B" : (isSub ? CbsQuestPdfComponents.TotalInnerBorderColor : CbsQuestPdfComponents.DetailHairlineColor));
+                                float btmW = isGrand ? 0f : (isSub ? 0.7f : 0.35f);
                                 string btmC = isSub ? CbsQuestPdfComponents.GroupBottomBorderColor : CbsQuestPdfComponents.DetailHairlineColor;
                                 if (!isSub && !isGrand) dataRowCounter++;
 
                                 for (int c = 0; c < _req.Columns.Count; c++)
                                 {
                                     var colDef = _req.Columns[c];
-                                    float lw = c == 0 ? 0f : CbsQuestPdfComponents.ColDividerW;
+                                    float lw = c == 0 ? 0f : 0.45f;
+                                    float rw = c == _req.Columns.Count - 1 ? 0f : 0.45f;
                                     string align = (colDef.Align ?? "left").Trim().ToLowerInvariant();
                                     string rawVal = c < row.Cells.Count ? (row.Cells[c] ?? string.Empty) : string.Empty;
                                     string val = QuestPdfFontHelper.SanitizePdfText(rawVal);
@@ -337,7 +342,8 @@ namespace Bhisi.Api.Services
                                         topWidth: topW, topColor: topC,
                                         bg: bg,
                                         padH: colCount >= 14 ? 1.5f : (colCount >= 11 ? 2.2f : 2.8f),
-                                        padV: isGrand ? 2.8f : (isSub ? 2.2f : (bodyFont >= 9.8f ? 2.5f : (colCount <= 11 ? 2.0f : 1.0f)))
+                                        padV: isGrand ? 2.8f : (isSub ? 2.2f : (bodyFont >= 9.8f ? 2.5f : (colCount <= 11 ? 2.0f : 1.0f))),
+                                        rightWidth: rw, rightColor: CbsQuestPdfComponents.ColDividerColor
                                     );
                                 }
                             }

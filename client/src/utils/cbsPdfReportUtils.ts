@@ -31,6 +31,20 @@ export const formatDateDmy = (dateStr?: string | null): string => {
 };
 
 /**
+ * Formats verbose CBS account numbers (e.g. 001-201-0000266-2) into compact display form
+ * (e.g. 201-266) for space-constrained PDF registers without mutating underlying DB values.
+ */
+export const formatShortAccountNo = (accountNo?: string | null): string => {
+  const s = String(accountNo || '').trim();
+  if (!s) return '-';
+  const m1 = s.match(/^\d{1,4}-(\d{2,4})-0*(\d+)-\d$/);
+  if (m1) return `${m1[1]}-${m1[2]}`;
+  const m2 = s.match(/^\d{1,4}-(\d{2,4})-0*(\d+)$/);
+  if (m2) return `${m2[1]}-${m2[2]}`;
+  return s;
+};
+
+/**
  * Builds a clean single-line society address without duplicating village, taluka, or district
  * when they are already present inside the main address string.
  */

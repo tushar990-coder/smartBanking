@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { getCachedMasterData, invalidateApiCache } from '../utils/apiCache';
@@ -112,6 +112,14 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [activeTheme, setActiveTheme] = useState<AppThemeId>(() => getSavedAppTheme());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleThemeChange = (e: Event) => {
@@ -152,6 +160,8 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
         axios.get('/api/Branches').catch(() => null),
       ]);
 
+      if (!isMountedRef.current) return;
+
       if (sansthaRes?.data && Array.isArray(sansthaRes.data) && sansthaRes.data.length > 0) {
         setSansthaName(sansthaRes.data[0].sansthaName || 'तुमची संस्था');
         setSansthaInfo(sansthaRes.data[0]);
@@ -165,7 +175,9 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
     } catch (e) {
       console.error('Error loading dashboard header metadata', e);
     } finally {
-      setIsRefreshing(false);
+      if (isMountedRef.current) {
+        setIsRefreshing(false);
+      }
     }
   };
 

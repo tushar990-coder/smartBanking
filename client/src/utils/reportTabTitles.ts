@@ -7,6 +7,8 @@ export const DEFAULT_DOCUMENT_TITLE = 'SMART BANKING';
 export const REPORT_TAB_TITLES: Record<string, string> = {
   // Reports Center
   reports: 'सर्व रिपोर्ट केंद्र',
+  'report-builder': 'कस्टम रिपोर्ट बिल्डर',
+  'custom-report-runner': 'कस्टम अहवाल',
 
   // 1. Accounting & Statutory (अकाउंटिंग व वैधानिक अहवाल)
   daybook: 'रोजकीर्द',
@@ -23,6 +25,9 @@ export const REPORT_TAB_TITLES: Record<string, string> = {
   'ibt-reconciliation-report': 'आंतर-शाखा ताळमेळ अहवाल',
   'branch-comparative-mis-report': 'शाखानिहाय तुलनात्मक MIS अहवाल',
   'swanidhi-report': 'स्वनिधी व कमाल उचल अहवाल',
+  'audit-compliance': 'सी.डी. रेशो व स्वनिधी अहवाल',
+  'audit-compliance&reportType=cd-ratio': 'सी.डी. रेशो व कर्ज वाटपासाठी उपलब्ध निधी अहवाल',
+  'audit-compliance&reportType=swanidhi': 'पोटनियम स्वनिधी व कर्जमर्यादा अहवाल',
   'regulatory-mis-report': 'पतसंस्था नियामक मंडळ MIS अहवाल',
   'crr-report': 'CRR रोख राखीव प्रमाण अहवाल',
   'voucher-batch-print': 'व्हाउचर प्रिंटिंग',

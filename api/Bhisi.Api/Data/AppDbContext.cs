@@ -198,6 +198,9 @@ namespace Bhisi.Api.Data
         public DbSet<SansthaBorrowingGoldPledge> SansthaBorrowingGoldPledges { get; set; }
         public DbSet<SansthaBorrowingRepayment> SansthaBorrowingRepayments { get; set; }
 
+        // Custom Drag & Drop Report Builder
+        public DbSet<CustomReportTemplate> CustomReportTemplates { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<AccountGroup>(entity =>

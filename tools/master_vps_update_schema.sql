@@ -8928,6 +8928,32 @@ GO
 PRINT '-> Auto-healed stale deposit liens for already closed/zero-balance loans.';
 GO
 
+-- ========================================================================
+-- Custom Report Builder Templates Table (v2.6.102)
+-- ========================================================================
+IF OBJECT_ID(N'[dbo].[CustomReportTemplates]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[CustomReportTemplates] (
+        [TemplateID] INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        [ReportNameMr] NVARCHAR(200) NOT NULL,
+        [ReportSubtitle] NVARCHAR(250) NULL,
+        [ModuleKey] NVARCHAR(50) NOT NULL,
+        [DefinitionJson] NVARCHAR(MAX) NOT NULL,
+        [Visibility] NVARCHAR(20) NOT NULL DEFAULT N'Shared',
+        [BranchID] INT NULL,
+        [CreatedByUserID] INT NOT NULL,
+        [CreatedByName] NVARCHAR(100) NULL,
+        [CreatedAt] DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        [UpdatedAt] DATETIME2 NULL,
+        [IsSystemStarter] BIT NOT NULL DEFAULT 0,
+        [IsActive] BIT NOT NULL DEFAULT 1
+    );
+    CREATE INDEX [IX_CustomReportTemplates_Lookup]
+        ON [dbo].[CustomReportTemplates] ([IsActive], [ModuleKey], [BranchID]);
+    PRINT '-> Created [dbo].[CustomReportTemplates] table & index.';
+END
+GO
+
 PRINT '  [SUCCESS] SMARTBANKING VPS DATABASE UPDATE COMPLETED WITH ZERO LOSS!  ';
 PRINT '========================================================================';
 GO

@@ -18,9 +18,14 @@ import {
   Coins,
   Landmark,
   Star,
-  ExternalLink
+  ExternalLink,
+  Sparkles,
+  Plus,
+  Pencil
 } from 'lucide-react';
 import { openAuthenticatedChildTab } from '../utils/authStorage';
+import api from '../utils/api';
+import { CustomReportTemplateDto } from '../utils/reportBuilderTypes';
 
 interface ReportDashboardProps {
   setActiveTab?: (tab: string, params?: any) => void;
@@ -238,6 +243,8 @@ const REPORT_MODULES: ReportModule[] = [
       { id: 'ibt-reconciliation-report', name: 'आंतर-शाखा ताळमेळ अहवाल (IBT Reconciliation)' },
       { id: 'branch-comparative-mis-report', name: 'शाखानिहाय तुलनात्मक MIS अहवाल (Branch Comparative MIS)' },
       { id: 'swanidhi-report', name: 'स्वनिधी व कमाल उचल अहवाल (Rule 35 Swanidhi)' },
+      { id: 'audit-compliance&reportType=cd-ratio', name: 'सी.डी. रेशो व कर्ज वाटपासाठी उपलब्ध निधी अहवाल (CD Ratio Circular 2010)' },
+      { id: 'audit-compliance&reportType=swanidhi', name: 'पोटनियम स्वनिधी व कर्जमर्यादा अहवाल (Owned Funds Bye-Law)' },
       { id: 'regulatory-mis-report', name: 'पतसंस्था नियामक मंडळ MIS अहवाल (Regulatory MIS)' },
       { id: 'crr-report', name: 'CRR रोख राखीव प्रमाण अहवाल (Cash Reserve Ratio)' },
       { id: 'voucher-batch-print', name: 'व्हाउचर प्रिंटिंग (Voucher Print)' }
@@ -446,12 +453,30 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
   const [selectedModule, setSelectedModule] = useState<string>(() => {
     try {
       const saved = sessionStorage.getItem(STORAGE_KEY);
-      if (saved && (saved === 'all' || REPORT_MODULES.some((m) => m.key === saved))) return saved;
+      if (saved && (saved === 'all' || saved === 'custom' || REPORT_MODULES.some((m) => m.key === saved))) return saved;
     } catch {}
     return 'all';
   });
   const [search, setSearch] = useState<string>('');
+  const [customTemplates, setCustomTemplates] = useState<CustomReportTemplateDto[]>([]);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    api
+      .get<CustomReportTemplateDto[]>('/ReportBuilder/Templates')
+      .then((res) => {
+        if (mounted && Array.isArray(res.data)) {
+          setCustomTemplates(res.data);
+        }
+      })
+      .catch(() => {
+        // Keep standard reports functional even if custom reports endpoint is unavailable
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -489,7 +514,18 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
 
   const normalizedSearch = search.trim().toLowerCase();
 
+  const matchingCustomTemplates = useMemo(() => {
+    if (!normalizedSearch) return customTemplates;
+    return customTemplates.filter(
+      (t) =>
+        t.reportNameMr.toLowerCase().includes(normalizedSearch) ||
+        t.moduleLabelMr.toLowerCase().includes(normalizedSearch) ||
+        (t.reportSubtitle || '').toLowerCase().includes(normalizedSearch)
+    );
+  }, [customTemplates, normalizedSearch]);
+
   const visibleModules = useMemo(() => {
+    if (selectedModule === 'custom' && !normalizedSearch) return [];
     const base = normalizedSearch
       ? REPORT_MODULES
       : selectedModule === 'all'
@@ -688,6 +724,15 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
           <span className="h-[29px] inline-flex items-center px-2.5 cbs-btn-primary rounded-md text-[10.5px] font-bold">
             अहवाल: {totalReportsCount}
           </span>
+          <button
+            type="button"
+            onClick={() => (setActiveTab ? setActiveTab('report-builder') : handleReportClick('report-builder'))}
+            className="h-[29px] inline-flex items-center gap-1.5 px-3 rounded-md bg-gradient-to-r from-[#5A1A14] via-[#7C2418] to-[#B44814] hover:opacity-95 text-white text-[10.5px] font-extrabold shadow-xs cursor-pointer transition-opacity"
+            title="Drag & Drop ने स्वतःचा नवीन रिपोर्ट बनवा"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-200" />
+            <span>कस्टम रिपोर्ट बिल्डर</span>
+          </button>
         </div>
       </div>
 
@@ -706,6 +751,7 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
 
           <div className="flex md:flex-col gap-1 overflow-x-auto md:overflow-x-visible pb-1 md:pb-0">
             {renderSidebarTab('all', 'सर्व अहवाल (All)', totalReportsCount, Layers, 'maroon')}
+            {renderSidebarTab('custom', 'कस्टम रिपोर्ट्स (Custom)', customTemplates.length, Sparkles, 'purple')}
             <div className="hidden md:block my-0.5 border-t border-amber-200/60" />
             {REPORT_MODULES.map((m) =>
               renderSidebarTab(m.key, m.shortTitle, m.reports.length, m.icon, m.accent)
@@ -760,7 +806,98 @@ export default function ReportDashboard({ setActiveTab }: ReportDashboardProps) 
 
           {/* Department Sections */}
           <div key={`${activeTabKey}-${normalizedSearch}`} className="cbs-report-content-in flex flex-col gap-2.5">
-            {visibleModules.length === 0 && (
+            {/* Custom Drag & Drop Reports Section */}
+            {(selectedModule === 'custom' ||
+              (selectedModule === 'all' && matchingCustomTemplates.length > 0) ||
+              (Boolean(normalizedSearch) && matchingCustomTemplates.length > 0)) && (
+              <section className="bg-white border border-purple-200/90 rounded-lg shadow-2xs overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-purple-200/80 bg-gradient-to-r from-purple-50 via-white to-amber-50/40">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 rounded-md bg-purple-700 text-white flex items-center justify-center shrink-0">
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h2 className="text-xs font-extrabold text-purple-900 truncate">
+                        माझे कस्टम रिपोर्ट्स (Custom Reports)
+                      </h2>
+                      <span className="hidden sm:inline-block text-[9.5px] font-bold text-purple-600/80 uppercase">
+                        Drag &amp; Drop Builder
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 text-[10px] font-bold rounded-full border border-purple-200 bg-white text-purple-800">
+                      {matchingCustomTemplates.length} अहवाल
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => (setActiveTab ? setActiveTab('report-builder') : handleReportClick('report-builder'))}
+                      className="px-2.5 py-0.5 rounded-md bg-purple-700 hover:bg-purple-800 text-white text-[10px] font-bold cursor-pointer flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>नवीन रिपोर्ट बनवा</span>
+                    </button>
+                  </div>
+                </div>
+
+                {matchingCustomTemplates.length === 0 ? (
+                  <div className="p-8 text-center bg-purple-50/20 space-y-2">
+                    <Sparkles className="w-7 h-7 mx-auto text-purple-400" />
+                    <div className="text-xs font-bold text-slate-700">अजून एकही कस्टम रिपोर्ट सेव्ह केलेला नाही</div>
+                    <p className="text-[10.5px] text-slate-500">
+                      फक्त ड्रॅग आणि ड्रॉप करून तुमचा स्वतःचा रिपोर्ट बनवा, सेव्ह करा आणि कधीही एका क्लिकवर प्रिंट करा.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => (setActiveTab ? setActiveTab('report-builder') : handleReportClick('report-builder'))}
+                      className="mt-1 px-3.5 py-1.5 rounded-md bg-[#7C2418] hover:bg-[#5A1A14] text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>पहिला कस्टम रिपोर्ट बनवा</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-2 bg-[#FFFDFB] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                    {matchingCustomTemplates.map((tpl, idx) => (
+                      <div key={tpl.templateID} className="relative group">
+                        <button
+                          type="button"
+                          onClick={() => handleReportClick(`custom-report-runner&templateId=${tpl.templateID}`)}
+                          className="cbs-report-btn flex flex-col items-center justify-center text-center px-3 pr-10 py-1.5 h-[42px] border-[1.5px] rounded-md w-full cursor-pointer overflow-hidden bg-purple-50/45 hover:bg-purple-100/70 border-purple-400 hover:border-purple-600"
+                          title={`${tpl.reportNameMr} — नवीन टॅबमध्ये उघडा`}
+                        >
+                          <span className="text-[11.5px] font-bold text-slate-900 truncate max-w-full leading-snug">
+                            {idx + 1}. {tpl.reportNameMr}
+                          </span>
+                          <span className="text-[9.5px] font-semibold truncate max-w-full leading-tight text-purple-700/85">
+                            {tpl.moduleLabelMr} • {tpl.visibility === 'Private' ? 'खाजगी' : 'शेअर'}
+                          </span>
+                        </button>
+                        {tpl.canEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (setActiveTab) {
+                                setActiveTab('report-builder', { templateId: String(tpl.templateID) });
+                              } else {
+                                handleReportClick(`report-builder&templateId=${tpl.templateID}`);
+                              }
+                            }}
+                            title="डिझाइन एडिट करा"
+                            className="absolute top-1/2 -translate-y-1/2 right-1.5 p-1 rounded bg-white/90 hover:bg-purple-700 text-purple-700 hover:text-white border border-purple-300 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {visibleModules.length === 0 && selectedModule !== 'custom' && matchingCustomTemplates.length === 0 && (
               <div className="bg-white border border-dashed border-amber-300 rounded-lg py-10 text-center text-slate-500">
                 <Search className="w-7 h-7 mx-auto mb-1.5 text-amber-300" />
                 <div className="text-xs font-bold text-slate-700">कोणताही अहवाल सापडला नाही</div>
